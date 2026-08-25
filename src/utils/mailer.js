@@ -237,3 +237,28 @@ export const sendContactInquiryEmail = async ({ name, email, phone, subject, mes
 
   return transporter.sendMail(mailOptions);
 };
+
+export const sendNewsletterEmail = async ({ email, subject, content }) => {
+  const appName = process.env.APP_NAME || 'AEGA';
+  const mailOptions = {
+    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+    to: email,
+    subject: subject,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; line-height: 1.6; color: #333;">
+        <div style="background-color: #03081D; padding: 25px; text-align: center; border-radius: 8px 8px 0 0;">
+          <h1 style="color: #fff; margin: 0; font-size: 24px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">${appName} Updates</h1>
+        </div>
+        <div style="padding: 24px; border: 1px solid #eee; border-top: none; border-radius: 0 0 8px 8px; background-color: #fff;">
+          ${content.replace(/\n/g, '<br/>')}
+        </div>
+        <hr style="border: none; border-top: 1px solid #eee; margin: 24px 0;">
+        <p style="color: #999; font-size: 11px; text-align: center; margin-bottom: 0;">
+          You received this email because you subscribed to receive updates from ${appName}.
+        </p>
+      </div>
+    `
+  };
+
+  return transporter.sendMail(mailOptions);
+};

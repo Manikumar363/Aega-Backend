@@ -60,7 +60,7 @@ export const createUniversityRequest = async (req, res) => {
       const existingUni = await University.findOne({ email });
       const existingUser = await User.findOne({ email });
       if (existingUni || existingUser) {
-        return res.status(409).json({ error: 'Company already exist with this emailid' });
+        return res.status(409).json({ error: 'University already exist with this emailid' });
       }
 
       // Create linked user
@@ -74,16 +74,14 @@ export const createUniversityRequest = async (req, res) => {
       });
       await newUser.save();
 
-      // Notify the university with login credentials immediately
-      try {
-        await sendUniversityCredentialsEmail({
-          email,
-          fullName: universityName,
-          password: tempPassword
-        });
-      } catch (mailErr) {
-        console.error('Failed to send university credentials email from request:', mailErr);
-      }
+      // Notify the university with login credentials in background
+      sendUniversityCredentialsEmail({
+        email,
+        fullName: universityName,
+        password: tempPassword
+      }).catch((mailErr) => {
+        console.error('Failed to send university credentials email from request in background:', mailErr);
+      });
 
       university = new University({
         userId: newUser._id,

@@ -41,7 +41,7 @@ export const createComplaint = async (req, res) => {
       agentNameOrCompany: normalizeText(req.body.agentNameOrCompany),
       aegaReferenceNumber: normalizeText(req.body.aegaReferenceNumber),
       typeOfComplaint: normalizeText(req.body.typeOfComplaint),
-      description: normalizeText(req.body.description),
+      description: normalizeText(req.body.description || req.body.complaintDescription),
       evidenceFiles: normalizeEvidenceFiles(req.body.evidenceFiles),
       acceptedDeclaration: Boolean(req.body.acceptedDeclaration)
     };

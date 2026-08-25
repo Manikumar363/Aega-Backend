@@ -108,8 +108,8 @@ export const createUniversity = async (req, res) => {
     if (existingUni || existingUser) {
       return res.status(409).json({
         success: false,
-        message: 'Company already exist with this emailid',
-        error: 'Company already exist with this emailid'
+        message: 'University already exist with this emailid',
+        error: 'University already exist with this emailid'
       });
     }
 
@@ -129,16 +129,14 @@ export const createUniversity = async (req, res) => {
       await newUser.save();
       userId = newUser._id;
 
-      // Notify the university with login credentials immediately
-      try {
-        await sendUniversityCredentialsEmail({
-          email: cleanEmail,
-          fullName: name.trim(),
-          password: tempPassword
-        });
-      } catch (mailErr) {
-        console.error('Failed to send university credentials email:', mailErr);
-      }
+      // Notify the university with login credentials in background
+      sendUniversityCredentialsEmail({
+        email: cleanEmail,
+        fullName: name.trim(),
+        password: tempPassword
+      }).catch((mailErr) => {
+        console.error('Failed to send university credentials email in background:', mailErr);
+      });
     }
 
     const university = new University({
@@ -168,8 +166,8 @@ export const createUniversity = async (req, res) => {
     if (error.code === 11000) {
       return res.status(409).json({
         success: false,
-        message: 'Company already exist with this emailid',
-        error: 'Company already exist with this emailid'
+        message: 'University already exist with this emailid',
+        error: 'University already exist with this emailid'
       });
     }
     return res.status(500).json({

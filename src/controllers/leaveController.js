@@ -50,7 +50,7 @@ export const getMyLeaveRequests = async (req, res) => {
   try {
     const leaves = await LeaveRequest.find({ counsellorId: req.user.id })
       .sort({ createdAt: -1 })
-      .populate('ownerAgentId', 'name email role businessType')
+      .populate('ownerAgentId', 'name email role businessType profileImage')
       .lean();
 
     return res.json(leaves);
@@ -66,9 +66,9 @@ export const getTeamLeaveRequests = async (req, res) => {
 
     const leaves = await LeaveRequest.find(query)
       .sort({ createdAt: -1 })
-      .populate('counsellorId', 'name email role businessType')
-      .populate('ownerAgentId', 'name email role businessType')
-      .populate('reviewedBy', 'name email role businessType')
+      .populate('counsellorId', 'name email role businessType profileImage')
+      .populate('ownerAgentId', 'name email role businessType profileImage')
+      .populate('reviewedBy', 'name email role businessType profileImage')
       .lean();
 
     return res.json(leaves);
