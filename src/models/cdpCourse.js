@@ -9,6 +9,7 @@ const cdpCourseSchema = new mongoose.Schema({
   hyperLink: { type: String, required: true, trim: true },
   description: { type: String, required: true, trim: true },
   coverPicture: { type: String, required: true, trim: true },
+  wpCourseId: { type: Number, unique: true, sparse: true },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   createdAt: { type: Date, default: Date.now }
 });

@@ -36,8 +36,67 @@ export const enrollCourse = async (req, res) => {
     const { notes, startDate } = req.body;
     const userId = req.user.id;
 
-    // Check if course exists
-    const course = await CdpCourse.findById(courseId);
+    let course;
+    const isNumericId = /^\d+$/.test(courseId);
+
+    if (isNumericId) {
+      course = await CdpCourse.findOne({ wpCourseId: parseInt(courseId, 10) });
+
+      if (!course) {
+        const icefRes = await fetch('https://www.icef.com/academy/wp-json/export/v1/courses');
+        if (!icefRes.ok) {
+          return res.status(502).json({
+            success: false,
+            message: 'Failed to fetch course details from ICEF'
+          });
+        }
+        const icefCourses = await icefRes.json();
+        const icefMatch = icefCourses.find(c => c.wp_course_id === parseInt(courseId, 10));
+
+        if (!icefMatch) {
+          return res.status(404).json({
+            success: false,
+            message: 'Course not found in ICEF directory'
+          });
+        }
+
+        const extractImageSrc = (imgHtml) => {
+          if (!imgHtml) return "/presentation-1.png";
+          const match = imgHtml.match(/src=["']([^"']+)["']/);
+          return match ? match[1] : "/presentation-1.png";
+        };
+
+        const hoursStr = icefMatch.hours_of_content || '';
+        const hours = parseInt(hoursStr.replace(/\D/g, ''), 10) || 1;
+
+        const fallbackAdmin = await User.findOne({ role: 'admin' });
+        const creatorId = fallbackAdmin ? fallbackAdmin._id : userId;
+
+        course = new CdpCourse({
+          courseName: icefMatch.title,
+          type: 'optional',
+          courseFor: 'agents',
+          timeInHr: hours,
+          modules: 1,
+          hyperLink: icefMatch.permalink || 'https://www.icef.com/academy/',
+          description: icefMatch.card_description || icefMatch.title,
+          coverPicture: extractImageSrc(icefMatch.card_image),
+          wpCourseId: icefMatch.wp_course_id,
+          createdBy: creatorId
+        });
+
+        await course.save();
+      }
+    } else {
+      if (!mongoose.Types.ObjectId.isValid(courseId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid course ID format'
+        });
+      }
+      course = await CdpCourse.findById(courseId);
+    }
+
     if (!course) {
       return res.status(404).json({
         success: false,
@@ -45,10 +104,12 @@ export const enrollCourse = async (req, res) => {
       });
     }
 
+    const resolvedCourseId = course._id;
+
     // Check if already enrolled
     const existingEnrollment = await CourseProgress.findOne({
       userId,
-      courseId
+      courseId: resolvedCourseId
     });
 
     if (existingEnrollment) {
@@ -75,7 +136,7 @@ export const enrollCourse = async (req, res) => {
 
     const courseProgress = new CourseProgress({
       userId,
-      courseId,
+      courseId: resolvedCourseId,
       startDate: enrollmentStartDate,
       dueDate,
       notes: normalizeText(notes) || null,
@@ -86,7 +147,7 @@ export const enrollCourse = async (req, res) => {
     await courseProgress.save();
 
     const populatedProgress = await CourseProgress.findById(courseProgress._id)
-      .populate('courseId', 'courseName type timeInHr modules description')
+      .populate('courseId', 'courseName type timeInHr modules description wpCourseId')
       .populate('userId', 'name email role');
 
     return res.status(201).json({
@@ -109,7 +170,7 @@ export const getMyEnrolledCourses = async (req, res) => {
     const userId = req.user.id;
 
     const courseProgress = await CourseProgress.find({ userId })
-      .populate('courseId', 'courseName type timeInHr modules description coverPicture hyperLink')
+      .populate('courseId', 'courseName type timeInHr modules description coverPicture hyperLink wpCourseId')
       .populate('userId', 'name email role')
       .sort({ enrollmentDate: -1 });
 
@@ -146,7 +207,7 @@ export const getCourseProgress = async (req, res) => {
       _id: progressId,
       userId
     })
-      .populate('courseId', 'courseName type timeInHr modules description coverPicture')
+      .populate('courseId', 'courseName type timeInHr modules description coverPicture wpCourseId')
       .populate('userId', 'name email role');
 
     if (!courseProgress) {
@@ -340,7 +401,7 @@ export const getTargetUserEnrolledCourses = async (req, res) => {
       .map(id => new mongoose.Types.ObjectId(id));
 
     const courseProgressList = await CourseProgress.find({ userId: { $in: userIdsArray } })
-      .populate('courseId', 'courseName type timeInHr modules description coverPicture hyperLink courseFor')
+      .populate('courseId', 'courseName type timeInHr modules description coverPicture hyperLink courseFor wpCourseId')
       .populate('userId', 'name email role businessType')
       .sort({ enrollmentDate: -1 });
 

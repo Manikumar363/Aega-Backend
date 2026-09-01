@@ -160,3 +160,16 @@ export const deleteCdpCourse = async (req, res) => {
     return res.status(500).json({ error: error.message });
   }
 };
+
+export const getIcefCoursesProxy = async (req, res) => {
+  try {
+    const icefRes = await fetch('https://www.icef.com/academy/wp-json/export/v1/courses');
+    if (!icefRes.ok) {
+      return res.status(502).json({ error: 'Failed to fetch course details from ICEF' });
+    }
+    const data = await icefRes.json();
+    return res.json(data);
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+};

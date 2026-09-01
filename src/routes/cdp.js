@@ -1,5 +1,5 @@
 import express from 'express';
-import { getCdpCourses } from '../controllers/cdpController.js';
+import { getCdpCourses, getIcefCoursesProxy } from '../controllers/cdpController.js';
 import {
   enrollCourse,
   getMyEnrolledCourses,
@@ -11,6 +11,9 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 
 const router = express.Router();
+
+// Get ICEF courses proxy (public)
+router.get('/icef', getIcefCoursesProxy);
 
 // List all available courses (public for all users)
 router.get('/', getCdpCourses);
