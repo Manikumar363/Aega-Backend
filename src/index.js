@@ -38,6 +38,7 @@ import stripeRoutes from './routes/stripe.js';
 import supportRoutes from './routes/support.js';
 import policyCmsRoutes from './routes/policyCms.js';
 import subscriberRoutes from './routes/subscriber.js';
+import pageStatusRoutes from './routes/pageStatus.js';
 import { createAdminUser, createTestUser } from './controllers/userController.js';
 
 dotenv.config();
@@ -145,6 +146,7 @@ app.use('/api/stripe', stripeRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/policy-cms', policyCmsRoutes);
 app.use('/api/subscribers', subscriberRoutes);
+app.use('/api/page-status', pageStatusRoutes);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, async () => {

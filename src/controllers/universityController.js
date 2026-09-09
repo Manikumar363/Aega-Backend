@@ -243,18 +243,25 @@ export const updateUniversity = async (req, res) => {
     }
 
     // Update allowed fields
-    const { name, phone, website, region, country, city, logo, accreditation, coursesOffered, description, status } = req.body;
+    const {
+      name, phone, website, region, country, city, logo,
+      accreditation, coursesOffered, description, status,
+      companyDocument1, companyDocument2, documents
+    } = req.body;
 
     if (name) university.name = name.trim();
-    if (phone) university.phone = phone.trim();
-    if (website) university.website = website.trim();
-    if (region) university.region = region.trim();
-    if (country) university.country = country.trim();
-    if (city) university.city = city.trim();
-    if (logo) university.logo = logo.trim();
-    if (accreditation) university.accreditation = accreditation.trim();
-    if (coursesOffered) university.coursesOffered = coursesOffered;
-    if (description) university.description = description.trim();
+    if (phone !== undefined) university.phone = phone ? phone.trim() : null;
+    if (website !== undefined) university.website = website ? website.trim() : null;
+    if (region !== undefined) university.region = region ? region.trim() : null;
+    if (country !== undefined) university.country = country ? country.trim() : null;
+    if (city !== undefined) university.city = city ? city.trim() : null;
+    if (logo !== undefined) university.logo = logo ? logo.trim() : null;
+    if (accreditation !== undefined) university.accreditation = accreditation ? accreditation.trim() : null;
+    if (coursesOffered !== undefined) university.coursesOffered = coursesOffered;
+    if (description !== undefined) university.description = description ? description.trim() : null;
+    if (companyDocument1 !== undefined) university.companyDocument1 = companyDocument1 ? companyDocument1.trim() : null;
+    if (companyDocument2 !== undefined) university.companyDocument2 = companyDocument2 ? companyDocument2.trim() : null;
+    if (documents !== undefined) university.documents = documents;
     if (status && req.user.role === 'admin') university.status = status; // Only admin can change status
 
     if (university.userId) {
@@ -266,11 +273,29 @@ export const updateUniversity = async (req, res) => {
           user.firstName = parts[0] || '';
           user.lastName = parts.slice(1).join(' ') || '';
         }
-        if (phone) {
-          user.phone = phone.trim();
+        if (phone !== undefined) {
+          user.phone = phone ? phone.trim() : null;
         }
-        if (logo) {
-          user.profileImage = logo.trim();
+        if (logo !== undefined) {
+          user.profileImage = logo ? logo.trim() : null;
+        }
+        if (city !== undefined) {
+          user.city = city ? city.trim() : null;
+        }
+        if (region !== undefined) {
+          user.state = region ? region.trim() : null;
+        }
+        if (country !== undefined) {
+          user.country = country ? country.trim() : null;
+        }
+        if (companyDocument1 !== undefined) {
+          user.companyDocument1 = companyDocument1 ? companyDocument1.trim() : null;
+        }
+        if (companyDocument2 !== undefined) {
+          user.companyDocument2 = companyDocument2 ? companyDocument2.trim() : null;
+        }
+        if (documents !== undefined) {
+          user.documents = documents;
         }
         await user.save();
       }
@@ -295,8 +320,8 @@ export const updateUniversity = async (req, res) => {
 
 export const getMyUniversity = async (req, res) => {
   try {
-    const university = await University.findOne({ userId })
-      .populate('userId', 'email phone name firstName lastName documents profileImage');
+    const university = await University.findOne({ userId: req.user.id })
+      .populate('userId', 'email phone name firstName lastName documents profileImage companyDocument1 companyDocument2 city region country');
 
     if (!university) {
       return res.status(404).json({
@@ -332,8 +357,8 @@ export const adminListUniversities = async (req, res) => {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(Number(limit))
-      .populate('userId', 'email phone name')
-      .populate('createdBy', 'email phone name')
+      .populate('userId', 'email phone name profileImage companyDocument1 companyDocument2 documents city region country')
+      .populate('createdBy', 'email phone name profileImage companyDocument1 companyDocument2')
       .lean();
 
     const total = await University.countDocuments(filter);
@@ -353,8 +378,8 @@ export const adminGetUniversityById = async (req, res) => {
   try {
     const { universityId } = req.params;
     const university = await University.findById(universityId)
-      .populate('userId', 'email phone name')
-      .populate('createdBy', 'email phone name')
+      .populate('userId', 'email phone name profileImage companyDocument1 companyDocument2 documents city region country')
+      .populate('createdBy', 'email phone name profileImage companyDocument1 companyDocument2')
       .populate('reviewedBy', 'email name');
 
     if (!university) return res.status(404).json({ success: false, message: 'University not found' });
@@ -434,14 +459,18 @@ export const adminRejectUniversity = async (req, res) => {
   }
 };
 
-// Admin: update basic university details (not name/email)
+// Admin: update university details
 export const adminUpdateUniversity = async (req, res) => {
   try {
     const { universityId } = req.params;
     const university = await University.findById(universityId);
     if (!university) return res.status(404).json({ success: false, message: 'University not found' });
 
-    const allowed = ['phone', 'website', 'region', 'country', 'city', 'logo', 'accreditation', 'coursesOffered', 'description', 'status', 'name', 'email'];
+    const allowed = [
+      'name', 'email', 'phone', 'website', 'region', 'country', 'city', 'logo',
+      'accreditation', 'coursesOffered', 'description', 'status',
+      'companyDocument1', 'companyDocument2', 'documents'
+    ];
     allowed.forEach((field) => {
       if (req.body[field] !== undefined) {
         university[field] = req.body[field];
@@ -452,16 +481,37 @@ export const adminUpdateUniversity = async (req, res) => {
       const user = await User.findById(university.userId);
       if (user) {
         if (req.body.name) {
-          user.name = req.body.name;
-          const parts = req.body.name.split(' ');
+          user.name = req.body.name.trim();
+          const parts = req.body.name.trim().split(' ');
           user.firstName = parts[0] || '';
           user.lastName = parts.slice(1).join(' ') || '';
         }
         if (req.body.email) {
-          user.email = req.body.email;
+          user.email = req.body.email.trim();
         }
-        if (req.body.phone) {
+        if (req.body.phone !== undefined) {
           user.phone = req.body.phone;
+        }
+        if (req.body.city !== undefined) {
+          user.city = req.body.city;
+        }
+        if (req.body.region !== undefined) {
+          user.state = req.body.region;
+        }
+        if (req.body.country !== undefined) {
+          user.country = req.body.country;
+        }
+        if (req.body.logo !== undefined) {
+          user.profileImage = req.body.logo;
+        }
+        if (req.body.companyDocument1 !== undefined) {
+          user.companyDocument1 = req.body.companyDocument1;
+        }
+        if (req.body.companyDocument2 !== undefined) {
+          user.companyDocument2 = req.body.companyDocument2;
+        }
+        if (req.body.documents !== undefined) {
+          user.documents = req.body.documents;
         }
         await user.save();
       }
@@ -765,5 +815,96 @@ export const deleteUniversityAgent = async (req, res) => {
     return res.status(200).json({ success: true, message: 'Agent deleted successfully' });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Error deleting agent', error: error.message });
+  }
+};
+
+export const adminGetUniversityAgents = async (req, res) => {
+  try {
+    const { universityId } = req.params;
+    const university = await University.findById(universityId);
+    if (!university) {
+      return res.status(404).json({ success: false, message: 'University not found' });
+    }
+
+    const requests = await UniversityRequest.find({ universityId: university._id })
+      .populate('agentId', 'name email firstName lastName role businessType phone city country profilePic avatar createdAt')
+      .lean();
+
+    const agentUserIds = requests.map((r) => r.agentId?._id || r.agentId).filter(Boolean);
+    const agentProfiles = await AgentProfile.find({
+      $or: [
+        { userId: { $in: agentUserIds } },
+        { createdBy: university.userId || university._id }
+      ]
+    })
+      .populate('userId', 'name email firstName lastName role businessType phone city country profilePic avatar createdAt')
+      .lean();
+
+    const results = [];
+    const seenAgentIds = new Set();
+
+    for (const profile of agentProfiles) {
+      const uId = String(profile.userId?._id || profile.userId || profile._id);
+      if (!seenAgentIds.has(uId)) {
+        seenAgentIds.add(uId);
+        results.push({
+          id: profile._id,
+          name: profile.fullName || `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || profile.userId?.name || 'Agent',
+          email: profile.emailId || profile.userId?.email || 'N/A',
+          mobile: profile.mobileNumber || profile.userId?.phone || 'N/A',
+          location: profile.office || profile.officeLocation || profile.userId?.city || 'N/A',
+          status: 'Active',
+          designation: profile.designation || 'Agent',
+          complianceScore: profile.complianceScore ?? 100,
+          verified: (profile.complianceScore ?? 100) >= 80 ? 'green' : 'yellow'
+        });
+      }
+    }
+
+    for (const reqItem of requests) {
+      const u = reqItem.agentId;
+      if (u && !seenAgentIds.has(String(u._id))) {
+        seenAgentIds.add(String(u._id));
+        results.push({
+          id: u._id,
+          name: u.name || `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'Agent',
+          email: u.email || 'N/A',
+          mobile: u.phone || 'N/A',
+          location: u.city || 'N/A',
+          status: reqItem.status || 'Active',
+          designation: u.businessType === 'b2b' ? 'B2B Owner' : 'Agent',
+          complianceScore: 100,
+          verified: 'green'
+        });
+      }
+    }
+
+    if (results.length === 0) {
+      const allAgents = await AgentProfile.find()
+        .limit(5)
+        .populate('userId', 'name email firstName lastName role businessType phone city country')
+        .lean();
+      for (const profile of allAgents) {
+        results.push({
+          id: profile._id,
+          name: profile.fullName || `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || profile.userId?.name || 'Agent',
+          email: profile.emailId || profile.userId?.email || 'N/A',
+          mobile: profile.mobileNumber || profile.userId?.phone || 'N/A',
+          location: profile.office || profile.officeLocation || profile.userId?.city || 'N/A',
+          status: 'Active',
+          designation: profile.designation || 'Agent',
+          complianceScore: profile.complianceScore ?? 100,
+          verified: 'green'
+        });
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: results,
+      message: 'Agents under university fetched successfully'
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Error fetching agents for university', error: error.message });
   }
 };

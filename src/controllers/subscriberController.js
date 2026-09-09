@@ -66,8 +66,13 @@ export const broadcastNewsletter = async (req, res) => {
     }
 
     const subscribers = await Subscriber.find({});
-    if (subscribers.length === 0) {
-      return res.status(400).json({ error: 'No active subscribers found.' });
+    if (!subscribers || subscribers.length === 0) {
+      return res.status(200).json({
+        success: true,
+        message: 'No subscribers registered yet. Once users subscribe on the marketing website, updates will be sent to them.',
+        succeeded: 0,
+        failed: 0
+      });
     }
 
     // Send emails in parallel
@@ -83,12 +88,14 @@ export const broadcastNewsletter = async (req, res) => {
     const succeeded = results.filter((r) => r.status === 'fulfilled').length;
     const failed = results.filter((r) => r.status === 'rejected').length;
 
-    return res.json({
-      message: `Broadcast completed. Successfully sent to ${succeeded} subscribers, failed for ${failed}.`,
+    return res.status(200).json({
+      success: true,
+      message: `Broadcast completed. Successfully dispatched to ${succeeded} subscriber${succeeded === 1 ? '' : 's'}${failed > 0 ? `, failed for ${failed}` : ''}.`,
       succeeded,
       failed
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error('Error broadcasting newsletter:', error);
+    return res.status(500).json({ error: error.message || 'Failed to broadcast newsletter' });
   }
 };

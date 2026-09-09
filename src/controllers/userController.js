@@ -796,10 +796,10 @@ export const getMyComplianceSummary = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: {
-        overallScore: complianceScore,
+        overallScore: numberOfAudits > 0 ? complianceScore : null,
         numberOfAudits,
         activeIssues: activeAlerts,
-        riskLevel,
+        riskLevel: numberOfAudits > 0 ? riskLevel : 'N/A',
         completedCdpHours,
         targetCdpHours
       }

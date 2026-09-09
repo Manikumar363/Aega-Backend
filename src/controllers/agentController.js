@@ -4,6 +4,7 @@ import AgentProfile from '../models/agentProfile.js';
 import { sendAgentCredentialsEmail, sendUniversityCredentialsEmail } from '../utils/mailer.js';
 import University from '../models/university.js';
 import UniversityRequest from '../models/universityRequest.js';
+import Company from '../models/company.js';
 
 const normalizeText = (value) => String(value || '').trim();
 
@@ -292,18 +293,25 @@ export const createAgent = async (req, res) => {
     const firstName = nameParts[0] || rawFullName || '';
     const lastName = nameParts.slice(1).join(' ') || '';
 
+    const officeLocation = normalizeText(req.body.officeLocation || req.body.office || req.body.location || req.body.city) || 'HQ';
+    const doc1 = normalizeText(req.body.companyDocument1 || req.body.document1);
+    const doc2 = normalizeText(req.body.companyDocument2 || req.body.document2);
+
     const payload = {
       fullName: rawFullName,
       firstName,
       lastName,
       emailId: normalizeText(req.body.emailId || req.body.email).toLowerCase(),
       mobileNumber: normalizeText(req.body.mobileNumber || req.body.mobile),
-      designation: normalizeText(req.body.designation),
-      office: normalizeText(req.body.office),
-      country: normalizeText(req.body.country)
+      designation: normalizeText(req.body.designation) || 'Agent',
+      office: officeLocation,
+      officeLocation,
+      country: normalizeText(req.body.country) || 'United Kingdom',
+      companyDocument1: doc1,
+      companyDocument2: doc2
     };
 
-    if (!payload.fullName || !payload.emailId || !payload.mobileNumber || !payload.designation || !payload.office || !payload.country) {
+    if (!payload.fullName || !payload.emailId || !payload.mobileNumber) {
       return res.status(400).json({ error: 'Please fill in all mandatory fields.' });
     }
 
@@ -316,6 +324,10 @@ export const createAgent = async (req, res) => {
 
     const generatedPassword = generatePassword();
 
+    const userDocs = [];
+    if (doc1) userDocs.push({ label: 'supportingDocument1', path: doc1, originalName: doc1.split('/').pop() || 'document1' });
+    if (doc2) userDocs.push({ label: 'supportingDocument2', path: doc2, originalName: doc2.split('/').pop() || 'document2' });
+
     const user = new User({
       firstName: payload.firstName,
       lastName: payload.lastName,
@@ -323,7 +335,13 @@ export const createAgent = async (req, res) => {
       email: payload.emailId,
       password: generatedPassword,
       role: 'agent',
-      businessType: req.user.businessType || null
+      businessType: req.user.businessType || null,
+      city: officeLocation,
+      phone: payload.mobileNumber,
+      authorization,
+      companyDocument1: doc1,
+      companyDocument2: doc2,
+      documents: userDocs
     });
 
     await user.save();
@@ -337,7 +355,12 @@ export const createAgent = async (req, res) => {
       mobileNumber: payload.mobileNumber,
       designation: payload.designation,
       office: payload.office,
+      officeLocation: payload.officeLocation,
       country: payload.country,
+      companyDocument1: doc1,
+      companyDocument2: doc2,
+      document1: doc1,
+      document2: doc2,
       authorization,
       createdBy: req.user.id
     });
@@ -402,25 +425,50 @@ export const createAgent = async (req, res) => {
 };
 
 const buildAgentResponse = (profile, user) => {
-  const nameStr = profile.fullName || user?.name || `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || 'Agent';
+  const nameStr = user?.name || profile.fullName || `${user?.firstName || profile.firstName || ''} ${user?.lastName || profile.lastName || ''}`.trim() || 'Agent';
+  const rawMobile = user?.phone || profile.mobileNumber;
+  const isDummyMobile = !rawMobile || rawMobile === '+0 000 000 0000' || rawMobile === '+0 000 000 000' || rawMobile.startsWith('+0 000');
+  const mobileNumber = isDummyMobile ? 'N/A' : rawMobile;
+
+  const rawOffice = user?.city || profile.officeLocation || profile.office;
+  const isDummyOffice = !rawOffice || rawOffice === 'HQ' || rawOffice === 'Not Specified';
+  const office = isDummyOffice ? 'N/A' : rawOffice;
+
+  const country = user?.country || profile.country || 'N/A';
+  const avatar = user?.profilePic || user?.avatar || profile.avatar || null;
+  const email = user?.email || profile.emailId || 'N/A';
+  const businessType = user?.businessType || (profile.designation?.toLowerCase().includes('b2b') ? 'b2b' : 'b2c');
+  const designation = profile.designation || (businessType === 'b2b' ? 'B2B Owner' : 'Agent');
+
+  const doc1 = profile.companyDocument1 || profile.document1 || (user?.documents && user.documents[0] ? user.documents[0].path : user?.companyDocument1) || '';
+  const doc2 = profile.companyDocument2 || profile.document2 || (user?.documents && user.documents[1] ? user.documents[1].path : user?.companyDocument2) || '';
+
   return {
     id: profile._id,
     userId: user?._id || profile.userId,
     fullName: nameStr,
     name: nameStr,
-    firstName: profile.firstName || nameStr,
-    lastName: profile.lastName || '',
-    emailId: profile.emailId,
-    mobileNumber: profile.mobileNumber,
-    designation: profile.designation,
-    office: profile.office,
-    country: profile.country,
-    authorization: profile.authorization,
+    firstName: user?.firstName || profile.firstName || nameStr,
+    lastName: user?.lastName !== undefined ? user.lastName : (profile.lastName || ''),
+    emailId: email,
+    mobileNumber: mobileNumber,
+    designation: designation,
+    office: office,
+    location: office,
+    officeLocation: office,
+    country: country,
+    avatar: avatar,
+    businessType: businessType,
+    authorization: profile.authorization || user?.authorization || {},
+    companyDocument1: doc1,
+    companyDocument2: doc2,
+    document1: doc1,
+    document2: doc2,
     complianceScore: profile.complianceScore !== undefined ? profile.complianceScore : 100,
     numberOfAudits: profile.numberOfAudits !== undefined ? profile.numberOfAudits : 0,
     activeAlerts: profile.activeAlerts !== undefined ? profile.activeAlerts : 0,
     riskLevel: profile.riskLevel || 'LOW',
-    createdAt: profile.createdAt,
+    createdAt: profile.createdAt || user?.createdAt,
     createdBy: profile.createdBy,
     user: user
       ? {
@@ -428,7 +476,15 @@ const buildAgentResponse = (profile, user) => {
           email: user.email,
           role: user.role,
           name: user.name,
-          avatar: user.avatar || user.profilePic || null
+          phone: user.phone,
+          city: user.city,
+          country: user.country,
+          businessType: user.businessType,
+          avatar: avatar,
+          profilePic: avatar,
+          companyDocument1: doc1,
+          companyDocument2: doc2,
+          documents: user.documents || []
         }
       : null
   };
@@ -441,7 +497,7 @@ export const getAgents = async (req, res) => {
       userId: { $ne: req.user.id }
     })
       .sort({ createdAt: -1 })
-      .populate('userId', 'name email role avatar profilePic createdAt');
+      .populate('userId', 'name email firstName lastName role businessType phone city country profilePic avatar createdAt');
 
     return res.json(
       agents.map((agent) => buildAgentResponse(agent, agent.userId))
@@ -454,7 +510,7 @@ export const getAgents = async (req, res) => {
 export const getAgentById = async (req, res) => {
   try {
     const agent = await AgentProfile.findOne({ _id: req.params.agentId, createdBy: req.user.id })
-      .populate('userId', 'name email role createdAt');
+      .populate('userId', 'name email firstName lastName role businessType phone city country profilePic avatar createdAt');
 
     if (!agent) {
       return res.status(404).json({ error: 'Agent not found.' });
@@ -496,25 +552,68 @@ export const updateAgent = async (req, res) => {
       nextLastName = parts.slice(1).join(' ') || '';
     }
 
+    const officeLoc = normalizeText(req.body.officeLocation || req.body.office || req.body.location || req.body.city);
+
     agent.fullName = nextFullName;
     agent.firstName = nextFirstName;
     agent.lastName = nextLastName;
     agent.emailId = nextEmail;
     agent.mobileNumber = normalizeText(req.body.mobileNumber || req.body.mobile) || agent.mobileNumber;
     agent.designation = normalizeText(req.body.designation) || agent.designation;
-    agent.office = normalizeText(req.body.office) || agent.office;
+    agent.office = officeLoc || agent.office;
+    agent.officeLocation = officeLoc || agent.officeLocation;
     agent.country = normalizeText(req.body.country) || agent.country;
-    agent.authorization = normalizeAuthorization(req.body.authorization, agent.authorization.toObject?.() || agent.authorization);
+
+    if (req.body.companyDocument1 || req.body.document1) {
+      agent.companyDocument1 = normalizeText(req.body.companyDocument1 || req.body.document1);
+      agent.document1 = agent.companyDocument1;
+    }
+    if (req.body.companyDocument2 || req.body.document2) {
+      agent.companyDocument2 = normalizeText(req.body.companyDocument2 || req.body.document2);
+      agent.document2 = agent.companyDocument2;
+    }
+
+    if (req.body.authorization) {
+      agent.authorization = normalizeAuthorization(req.body.authorization, agent.authorization.toObject?.() || agent.authorization);
+    }
 
     user.firstName = nextFirstName;
     user.lastName = nextLastName;
     user.name = nextFullName;
     user.email = nextEmail;
+    user.phone = agent.mobileNumber;
+    user.city = officeLoc || user.city;
+    user.country = agent.country;
+    if (req.body.authorization) {
+      user.authorization = agent.authorization;
+    }
+
+    // Persist documents on user
+    if (agent.companyDocument1 || agent.companyDocument2) {
+      const docs = [];
+      if (agent.companyDocument1) {
+        docs.push({
+          label: 'supportingDocument1',
+          originalName: agent.companyDocument1.split('/').pop() || 'document1',
+          path: agent.companyDocument1
+        });
+      }
+      if (agent.companyDocument2) {
+        docs.push({
+          label: 'supportingDocument2',
+          originalName: agent.companyDocument2.split('/').pop() || 'document2',
+          path: agent.companyDocument2
+        });
+      }
+      user.documents = docs;
+      user.companyDocument1 = agent.companyDocument1;
+      user.companyDocument2 = agent.companyDocument2;
+    }
 
     await user.save();
     await agent.save();
 
-    const updatedUser = await User.findById(user._id).select('name email role createdAt');
+    const updatedUser = await User.findById(user._id).select('name email firstName lastName role businessType phone city country profilePic avatar documents createdAt');
 
     return res.json({
       message: 'Agent updated successfully.',
@@ -534,7 +633,9 @@ export const deleteAgent = async (req, res) => {
 
     await Promise.all([
       AgentProfile.deleteOne({ _id: agent._id }),
-      User.deleteOne({ _id: agent.userId })
+      User.deleteOne({ _id: agent.userId }),
+      Company.deleteMany({ agentId: agent.userId }),
+      UniversityRequest.deleteMany({ agentId: agent.userId })
     ]);
 
     return res.json({ message: 'Agent deleted successfully.' });
@@ -559,10 +660,10 @@ export const getAllAgentsForAdmin = async (req, res) => {
           firstName,
           lastName,
           emailId: user.email,
-          mobileNumber: '+0 000 000 0000',
+          mobileNumber: user.phone || 'N/A',
           designation: user.businessType === 'b2b' ? 'B2B Owner' : 'Agent',
-          office: 'HQ',
-          country: 'Not Specified',
+          office: user.city || 'N/A',
+          country: user.country || 'Not Specified',
           createdBy: user._id,
           complianceScore: 100,
           numberOfAudits: 0,
@@ -579,7 +680,7 @@ export const getAllAgentsForAdmin = async (req, res) => {
 
     const agents = await AgentProfile.find(queryFilter)
       .sort({ createdAt: -1 })
-      .populate('userId', 'name email role businessType createdAt')
+      .populate('userId', 'name email firstName lastName role businessType phone city country profilePic avatar createdAt')
       .populate('createdBy', 'name email role businessType');
 
     return res.json(
@@ -593,7 +694,7 @@ export const getAllAgentsForAdmin = async (req, res) => {
 export const getAgentByIdForAdmin = async (req, res) => {
   try {
     const agent = await AgentProfile.findById(req.params.agentId)
-      .populate('userId', 'name email role businessType createdAt')
+      .populate('userId', 'name email firstName lastName role businessType phone city country profilePic avatar createdAt')
       .populate('createdBy', 'name email role businessType');
 
     if (!agent) {
@@ -625,32 +726,84 @@ export const adminUpdateAgent = async (req, res) => {
       return res.status(409).json({ error: 'Another user already exists with this email.' });
     }
 
-    const nextFirstName = normalizeText(req.body.firstName) || agent.firstName;
-    const nextLastName = normalizeText(req.body.lastName) || agent.lastName;
+    const rawFullName = normalizeText(req.body.fullName || req.body.name || `${req.body.firstName || ''} ${req.body.lastName || ''}`.trim());
+    let nextFirstName = agent.firstName;
+    let nextLastName = agent.lastName;
+    let nextFullName = rawFullName || agent.fullName || `${agent.firstName || ''} ${agent.lastName || ''}`.trim();
 
+    if (rawFullName) {
+      nextFullName = rawFullName;
+      const parts = rawFullName.split(' ');
+      nextFirstName = parts[0] || rawFullName;
+      nextLastName = parts.slice(1).join(' ') || '';
+    } else if (req.body.firstName || req.body.lastName) {
+      nextFirstName = normalizeText(req.body.firstName) || agent.firstName;
+      nextLastName = normalizeText(req.body.lastName) || agent.lastName;
+      nextFullName = `${nextFirstName} ${nextLastName}`.trim();
+    }
+
+    const officeLoc = normalizeText(req.body.officeLocation || req.body.office || req.body.location || req.body.city);
+
+    agent.fullName = nextFullName;
     agent.firstName = nextFirstName;
     agent.lastName = nextLastName;
     agent.emailId = nextEmail;
     agent.mobileNumber = normalizeText(req.body.mobileNumber) || agent.mobileNumber;
     agent.designation = normalizeText(req.body.designation) || agent.designation;
-    agent.office = normalizeText(req.body.office) || agent.office;
+    agent.office = officeLoc || agent.office;
+    agent.officeLocation = officeLoc || agent.officeLocation;
     agent.country = normalizeText(req.body.country) || agent.country;
+
+    if (req.body.companyDocument1 || req.body.document1) {
+      agent.companyDocument1 = normalizeText(req.body.companyDocument1 || req.body.document1);
+      agent.document1 = agent.companyDocument1;
+    }
+    if (req.body.companyDocument2 || req.body.document2) {
+      agent.companyDocument2 = normalizeText(req.body.companyDocument2 || req.body.document2);
+      agent.document2 = agent.companyDocument2;
+    }
+
     if (req.body.authorization) {
-      agent.authorization = normalizeAuthorization(req.body.authorization, agent.authorization.toObject?.() || agent.authorization);
+      agent.authorization = normalizeAuthorization(req.body.authorization, agent.authorization?.toObject?.() || agent.authorization);
     }
 
     user.firstName = nextFirstName;
     user.lastName = nextLastName;
-    user.name = `${nextFirstName} ${nextLastName}`.trim();
+    user.name = nextFullName;
     user.email = nextEmail;
-    user.phone = agent.mobileNumber;
-    user.country = agent.country;
-    user.city = agent.office;
+    user.phone = agent.mobileNumber !== 'N/A' ? agent.mobileNumber : user.phone;
+    user.country = agent.country !== 'N/A' ? agent.country : user.country;
+    user.city = officeLoc !== 'N/A' ? officeLoc : user.city;
+    if (req.body.authorization) {
+      user.authorization = agent.authorization;
+    }
+
+    // Persist documents on user
+    if (agent.companyDocument1 || agent.companyDocument2) {
+      const docs = [];
+      if (agent.companyDocument1) {
+        docs.push({
+          label: 'supportingDocument1',
+          originalName: agent.companyDocument1.split('/').pop() || 'document1',
+          path: agent.companyDocument1
+        });
+      }
+      if (agent.companyDocument2) {
+        docs.push({
+          label: 'supportingDocument2',
+          originalName: agent.companyDocument2.split('/').pop() || 'document2',
+          path: agent.companyDocument2
+        });
+      }
+      user.documents = docs;
+      user.companyDocument1 = agent.companyDocument1;
+      user.companyDocument2 = agent.companyDocument2;
+    }
 
     await user.save();
     await agent.save();
 
-    const updatedUser = await User.findById(user._id).select('name email role createdAt');
+    const updatedUser = await User.findById(user._id).select('name email firstName lastName role businessType phone city country profilePic avatar documents createdAt');
 
     return res.json({
       message: 'Agent updated successfully.',
@@ -669,12 +822,17 @@ export const adminDeleteAgent = async (req, res) => {
       return res.status(404).json({ error: 'Agent not found.' });
     }
 
-    await Promise.all([
-      AgentProfile.deleteOne({ _id: agent._id }),
-      User.deleteOne({ _id: agent.userId }),
-      Company.deleteMany({ agentId: agent.userId }),
-      UniversityRequest.deleteMany({ agentId: agent.userId })
-    ]);
+    const deletePromises = [
+      AgentProfile.deleteOne({ _id: agent._id })
+    ];
+
+    if (agent.userId) {
+      deletePromises.push(User.deleteOne({ _id: agent.userId }));
+      deletePromises.push(Company.deleteMany({ agentId: agent.userId }));
+      deletePromises.push(UniversityRequest.deleteMany({ agentId: agent.userId }));
+    }
+
+    await Promise.allSettled(deletePromises);
 
     return res.json({ message: 'Agent deleted successfully.' });
   } catch (error) {

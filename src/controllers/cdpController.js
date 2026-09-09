@@ -37,7 +37,10 @@ export const createCdpCourse = async (req, res) => {
     const missing = getMissingCourseFields(payload);
 
     if (missing.length > 0) {
-      return res.status(400).json({ error: `Missing required fields: ${missing.join(', ')}` });
+      if (missing.includes('coverPicture') && missing.length === 1) {
+        return res.status(400).json({ error: 'Please upload the cover picture.' });
+      }
+      return res.status(400).json({ error: `Please fill in all required fields: ${missing.join(', ')}` });
     }
 
     if (!['mandatory', 'optional'].includes(payload.type)) {
@@ -115,7 +118,10 @@ export const updateCdpCourse = async (req, res) => {
     const missing = getMissingCourseFields(nextPayload);
 
     if (missing.length > 0) {
-      return res.status(400).json({ error: `Missing required fields: ${missing.join(', ')}` });
+      if (missing.includes('coverPicture') && missing.length === 1) {
+        return res.status(400).json({ error: 'Please upload the cover picture.' });
+      }
+      return res.status(400).json({ error: `Please fill in all required fields: ${missing.join(', ')}` });
     }
 
     if (!['mandatory', 'optional'].includes(nextPayload.type)) {

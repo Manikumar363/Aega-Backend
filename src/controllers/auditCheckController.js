@@ -507,10 +507,10 @@ export const getEntityComplianceSummary = async (req, res) => {
       return res.status(200).json({
         success: true,
         data: {
-          overallScore: 100,
+          overallScore: null,
           numberOfAudits: 0,
           activeIssues: 0,
-          riskLevel: 'LOW'
+          riskLevel: null
         }
       });
     }

@@ -14,6 +14,18 @@ const universitySchema = new mongoose.Schema({
   accreditation: { type: String, default: null, trim: true },
   coursesOffered: { type: [String], default: [] },
   description: { type: String, default: null },
+  companyDocument1: { type: String, default: null, trim: true },
+  companyDocument2: { type: String, default: null, trim: true },
+  documents: [
+    {
+      label: { type: String, required: true },
+      originalName: { type: String },
+      mimeType: { type: String },
+      size: { type: Number },
+      path: { type: String, required: true },
+      uploadedAt: { type: Date, default: Date.now }
+    }
+  ],
   status: { type: String, enum: ['active', 'inactive', 'pending'], default: 'active' },
   reviewNote: { type: String, default: null },
   reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

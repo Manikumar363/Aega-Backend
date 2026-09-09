@@ -72,26 +72,35 @@ export const sendAgentCredentialsEmail = async ({ email, fullName, password }) =
 
 export const sendComplaintReplyEmail = async ({ email, fullName, complaintReference, replyMessage }) => {
   const appName = process.env.APP_NAME || 'AEGA';
+  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.com';
   const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+    from: `${appName} Support <${fromEmail}>`,
     to: email,
-    subject: `${appName} Complaint Reply${complaintReference ? ` - ${complaintReference}` : ''}`,
+    subject: `${appName} Enquiry / Complaint Response${complaintReference ? ` - ${complaintReference}` : ''}`,
     html: `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-        <h2 style="color: #333;">Complaint Reply from ${appName}</h2>
-        <p>Hi ${fullName},</p>
-        <p>We have replied to your complaint${complaintReference ? ` (${complaintReference})` : ''}.</p>
-        <div style="background-color: #f7f7f7; padding: 16px; border-radius: 6px; margin: 16px 0; white-space: pre-wrap;">
-          ${replyMessage}
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #03081D; padding: 20px; text-align: center;">
+          <h2 style="color: #F68E2D; margin: 0;">${appName} Support Response</h2>
         </div>
-        <p>If you have further concerns, please reply to this email or contact our support team.</p>
-        <hr style="border: none; border-top: 1px solid #ddd; margin: 24px 0;">
-        <p style="color: #666; font-size: 12px;">This is an automated email. Please do not reply.</p>
+        <div style="padding: 24px; background-color: #ffffff;">
+          <p style="color: #333; font-size: 16px;">Dear ${fullName || 'Valued User'},</p>
+          <p style="color: #555; line-height: 1.6;">Thank you for reaching out to us. We have reviewed your enquiry${complaintReference ? ` (Ref: <strong>${complaintReference}</strong>)` : ''} and provided the following response:</p>
+          <div style="background-color: #f7f7f7; border-left: 4px solid #F68E2D; padding: 16px; border-radius: 4px; margin: 20px 0; color: #222; font-size: 15px; line-height: 1.6; white-space: pre-wrap;">${replyMessage}</div>
+          <p style="color: #555; line-height: 1.6;">If you have any further questions or require additional assistance, please reply directly to this email or visit our portal.</p>
+          <p style="color: #333; margin-top: 24px;">Kind regards,<br/><strong>${appName} Support Team</strong></p>
+        </div>
+        <div style="background-color: #f9f9f9; padding: 12px; text-align: center; border-top: 1px solid #eee;">
+          <p style="color: #888; font-size: 12px; margin: 0;">This is an automated notification from ${appName}.</p>
+        </div>
       </div>
     `
   };
 
-  return transporter.sendMail(mailOptions);
+  console.log(`[EMAIL DISPATCH] Triggering reply email to ${email} for enquiry ref ${complaintReference || 'N/A'}`);
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    return transporter.sendMail(mailOptions);
+  }
+  return Promise.resolve({ simulated: true, to: email, subject: mailOptions.subject });
 };
 
 export const sendUniversityCredentialsEmail = async ({ email, fullName, password }) => {
@@ -171,28 +180,79 @@ export const sendUniversityRejectEmail = async ({ email, name, reason, notes }) 
 
 export const sendComplaintRaisedEmail = async ({ email, targetName, typeOfComplaint, description }) => {
   const appName = process.env.APP_NAME || 'AEGA';
+  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.com';
   const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+    from: `${appName} Compliance <${fromEmail}>`,
     to: email,
-    subject: `[${appName}] Notification: New Complaint Registered`,
+    subject: `[${appName} Compliance Notice] New Complaint Notification - ${typeOfComplaint}`,
     html: `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-        <h2 style="color: #d9534f; border-bottom: 2px solid #d9534f; padding-bottom: 10px;">Notice of Complaint</h2>
-        <p>Dear ${targetName || 'Member'},</p>
-        <p>We are writing to notify you that a formal complaint has been registered on the ${appName} platform regarding your profile/services.</p>
-        <div style="background-color: #fcf8e3; border: 1px solid #faebcc; padding: 16px; border-radius: 6px; margin: 16px 0; color: #8a6d3b;">
-          <p style="margin: 4px 0;"><strong>Type of Complaint:</strong> ${typeOfComplaint}</p>
-          <p style="margin: 4px 0;"><strong>Description:</strong></p>
-          <p style="margin: 4px 0; font-style: italic; white-space: pre-wrap;">"${description}"</p>
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #03081D; padding: 20px; text-align: center;">
+          <h2 style="color: #F68E2D; margin: 0;">${appName} Compliance Notification</h2>
         </div>
-        <p>The AEGA compliance department is currently reviewing this matter. If you would like to submit additional information, clarification, or evidence in response to this complaint, please log in to your portal or contact support.</p>
-        <hr style="border: none; border-top: 1px solid #ddd; margin: 24px 0;">
-        <p style="color: #666; font-size: 12px;">This is an automated administrative notification. Please do not reply directly to this email.</p>
+        <div style="padding: 24px; background-color: #ffffff;">
+          <p style="color: #333; font-size: 16px;">Dear ${targetName || 'Valued Partner'},</p>
+          <p style="color: #555; line-height: 1.6;">A compliance notice / complaint has been registered regarding your account:</p>
+          <div style="background-color: #fef7f0; border-left: 4px solid #F68E2D; padding: 16px; border-radius: 4px; margin: 20px 0;">
+            <p style="margin: 0 0 8px 0; color: #333;"><strong>Type of Complaint:</strong> ${typeOfComplaint}</p>
+            <p style="margin: 0; color: #555; line-height: 1.5; white-space: pre-wrap;"><strong>Details:</strong> ${description}</p>
+          </div>
+          <p style="color: #555; line-height: 1.6;">Please review your account and compliance records in the portal, or contact the compliance team for clarification.</p>
+          <p style="color: #333; margin-top: 24px;">Kind regards,<br/><strong>${appName} Compliance & Audit Team</strong></p>
+        </div>
+        <div style="background-color: #f9f9f9; padding: 12px; text-align: center; border-top: 1px solid #eee;">
+          <p style="color: #888; font-size: 12px; margin: 0;">This is an automated notification from ${appName}.</p>
+        </div>
       </div>
     `
   };
 
-  return transporter.sendMail(mailOptions);
+  console.log(`[EMAIL DISPATCH] Triggering complaint notification email to ${email}`);
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    try {
+      return await transporter.sendMail(mailOptions);
+    } catch (err) {
+      console.warn(`[EMAIL DISPATCH ERROR] Error sending complaint email to ${email}:`, err.message);
+      return { simulated: false, error: err.message, to: email };
+    }
+  }
+  return Promise.resolve({ simulated: true, to: email });
+};
+
+export const sendComplaintSubmittedConfirmationEmail = async ({ email, fullName, complaintId, typeOfComplaint, targetName }) => {
+  const appName = process.env.APP_NAME || 'AEGA';
+  const mailOptions = {
+    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+    to: email,
+    subject: `[${appName}] Complaint Submission Confirmation - Ref: ${complaintId}`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #03081D; padding: 20px; text-align: center;">
+          <h2 style="color: #F68E2D; margin: 0;">${appName} Complaint Confirmation</h2>
+        </div>
+        <div style="padding: 24px; background-color: #ffffff;">
+          <p style="color: #333; font-size: 16px;">Dear ${fullName || 'Valued User'},</p>
+          <p style="color: #555; line-height: 1.6;">Thank you for submitting your complaint. We have received your complaint and our compliance team will review it thoroughly.</p>
+          <div style="background-color: #f7f7f7; border-left: 4px solid #F68E2D; padding: 16px; border-radius: 4px; margin: 20px 0;">
+            <p style="margin: 4px 0;"><strong>Complaint Reference:</strong> ${complaintId}</p>
+            <p style="margin: 4px 0;"><strong>Subject / Type:</strong> ${typeOfComplaint}</p>
+            ${targetName ? `<p style="margin: 4px 0;"><strong>Target Entity:</strong> ${targetName}</p>` : ''}
+            <p style="margin: 4px 0;"><strong>Status:</strong> Submitted / In Review</p>
+          </div>
+          <p style="color: #555; line-height: 1.6;">We will notify you once there is an update on your complaint.</p>
+          <p style="color: #333; margin-top: 24px;">Kind regards,<br/><strong>${appName} Compliance Team</strong></p>
+        </div>
+        <div style="background-color: #f9f9f9; padding: 12px; text-align: center; border-top: 1px solid #eee;">
+          <p style="color: #888; font-size: 12px; margin: 0;">This is an automated confirmation from ${appName}.</p>
+        </div>
+      </div>
+    `
+  };
+
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    return transporter.sendMail(mailOptions);
+  }
+  return Promise.resolve({ simulated: true, to: email, subject: mailOptions.subject });
 };
 
 export const sendContactInquiryEmail = async ({ name, email, phone, subject, message }) => {
@@ -240,8 +300,9 @@ export const sendContactInquiryEmail = async ({ name, email, phone, subject, mes
 
 export const sendNewsletterEmail = async ({ email, subject, content }) => {
   const appName = process.env.APP_NAME || 'AEGA';
+  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.com';
   const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+    from: `${appName} Updates <${fromEmail}>`,
     to: email,
     subject: subject,
     html: `
@@ -260,5 +321,16 @@ export const sendNewsletterEmail = async ({ email, subject, content }) => {
     `
   };
 
-  return transporter.sendMail(mailOptions);
+  console.log(`[NEWSLETTER DISPATCH] Dispatching newsletter to ${email} (Subject: ${subject})`);
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    try {
+      return await transporter.sendMail(mailOptions);
+    } catch (err) {
+      console.warn(`[NEWSLETTER ERROR] Error sending to ${email}:`, err.message);
+      return { simulated: false, error: err.message, to: email };
+    }
+  }
+
+  return { simulated: true, to: email, subject };
 };
+

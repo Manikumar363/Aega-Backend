@@ -20,6 +20,9 @@ const userSchema = new mongoose.Schema({
   state: { type: String, default: null, trim: true },
   streetAddress: { type: String, default: null, trim: true },
   streetName: { type: String, default: null, trim: true },
+  companyDocument1: { type: String, default: null, trim: true },
+  companyDocument2: { type: String, default: null, trim: true },
+  authorization: { type: Object, default: () => ({}) },
   documents: [
     {
       label: { type: String, required: true },

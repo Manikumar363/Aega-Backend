@@ -5,19 +5,34 @@ import Company from '../models/company.js';
 import Student from '../models/student.js';
 import Complaint from '../models/complaint.js';
 import EntityAudit from '../models/entityAudit.js';
+import AuditCategory from '../models/auditCategory.js';
 import CdpCourse from '../models/cdpCourse.js';
 import Subscription from '../models/subscription.js';
 import Office from '../models/office.js';
 
 export const getAdminDashboardStats = async (req, res) => {
   try {
-    const totalUsers = await User.countDocuments();
     const activeAgents = await AgentProfile.countDocuments();
     const totalUniversities = await University.countDocuments();
-    const totalCompanies = await Company.countDocuments();
+
+    // Companies count matching Company Management (Company records + agent company users)
+    const companyDocs = await Company.countDocuments();
+    const userAgents = await User.countDocuments({
+      $or: [
+        { role: 'agent', businessType: { $in: ['b2b', 'b2c'] } },
+        { role: 'counsellor' }
+      ]
+    });
+    const totalCompanies = companyDocs + userAgents;
+
+    // Total Audits count matching Compliances module (Audit categories)
+    const totalAudits = await AuditCategory.countDocuments();
+
+    // Total Users count: Sum of [Companies, Universities, Agents]
+    const totalUsers = totalCompanies + totalUniversities + activeAgents;
+
     const totalStudents = await Student.countDocuments();
     const totalComplaints = await Complaint.countDocuments();
-    const totalAudits = await EntityAudit.countDocuments();
     const totalOffices = await Office.countDocuments().catch(() => 0);
 
     // Sum total CDP course hours (mandatory & optional) dynamically

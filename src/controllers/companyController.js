@@ -112,45 +112,64 @@ export const getCompanies = async (req, res) => {
     const isAdmin = ['admin', 'sponsor'].includes(req.user.role);
     const query = isAdmin ? {} : { agentId: req.user.id };
     
-    const companies = await Company.find(query).sort({ createdAt: -1 });
+    const companies = await Company.find(query).sort({ createdAt: -1 }).populate('agentId', 'profileImage profilePic avatar phone city state country name firstName lastName email role businessType companyDocument1 companyDocument2');
     
     if (isAdmin) {
       const users = await User.find({ $or: [ { role: 'agent', businessType: { $in: ['b2b', 'b2c'] } }, { role: 'counsellor' } ] }).sort({ createdAt: -1 });
       
-      const normalizedUsers = users.map((u) => ({
-        _id: u._id,
-        companyName: u.companyName || `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name,
-        founderName: `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name,
-        emailId: u.email,
-        mobileNumber: u.phone || 'N/A',
-        designation: u.role === 'counsellor' ? 'Counsellor' : (u.businessType === 'b2c' ? 'B2C' : 'B2B'),
-        office: u.city || u.state || 'N/A',
-        country: u.country || 'N/A',
-        profileImage: u.profileImage || null,
-        isUserAgent: true,
-        createdAt: u.createdAt,
-        complianceScore: u.complianceScore ?? 100,
-        activeAlerts: u.activeAlerts ?? 0,
-        numberOfAudits: u.numberOfAudits ?? 0,
-        riskLevel: u.riskLevel ?? 'LOW'
-      }));
+      const cleanPhone = (phone) => {
+        if (!phone || phone === '+0 000 000 0000' || phone === '+0 000 000 000' || phone.startsWith('+0 000') || phone === '0000000000') return 'N/A';
+        return phone;
+      };
+
+      const cleanOffice = (office) => {
+        if (!office || office === 'HQ' || office === 'Not Specified' || office.toLowerCase() === 'hq') return 'N/A';
+        return office;
+      };
+
+      const seenAgentIds = new Set(companies.map(c => String(c.agentId?._id || c.agentId)).filter(Boolean));
+      const seenEmails = new Set(companies.map(c => (c.emailId || '').toLowerCase()).filter(Boolean));
 
       const normalizedCompanies = companies.map((c) => ({
         _id: c._id,
         companyName: c.companyName,
         founderName: c.founderName,
-        emailId: c.emailId,
-        mobileNumber: c.mobileNumber,
-        designation: c.designation || 'B2B',
-        office: c.office,
-        country: c.country,
-        profileImage: null,
+        emailId: c.emailId || 'N/A',
+        mobileNumber: cleanPhone(c.mobileNumber || c.agentId?.phone),
+        designation: c.designation || (c.agentId?.businessType === 'b2c' ? 'B2C' : 'B2B'),
+        office: cleanOffice(c.office || c.agentId?.city || c.agentId?.state),
+        country: c.country || c.agentId?.country || 'N/A',
+        profileImage: c.agentId?.profileImage || c.agentId?.profilePic || c.agentId?.avatar || null,
+        companyDocument1: c.companyDocument1 || c.agentId?.companyDocument1 || '',
+        companyDocument2: c.companyDocument2 || c.agentId?.companyDocument2 || '',
         isUserAgent: false,
         createdAt: c.createdAt,
         complianceScore: c.complianceScore ?? 100,
         activeAlerts: c.activeAlerts ?? 0,
         numberOfAudits: c.numberOfAudits ?? 0,
         riskLevel: c.riskLevel ?? 'LOW'
+      }));
+
+      const standaloneUsers = users.filter((u) => !seenAgentIds.has(String(u._id)) && !seenEmails.has((u.email || '').toLowerCase()));
+
+      const normalizedUsers = standaloneUsers.map((u) => ({
+        _id: u._id,
+        companyName: u.companyName || `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name,
+        founderName: `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name,
+        emailId: u.email || 'N/A',
+        mobileNumber: cleanPhone(u.phone),
+        designation: u.role === 'counsellor' ? 'Counsellor' : (u.businessType === 'b2c' ? 'B2C' : 'B2B'),
+        office: cleanOffice(u.city || u.state),
+        country: u.country || 'N/A',
+        profileImage: u.profileImage || u.profilePic || u.avatar || null,
+        companyDocument1: u.companyDocument1 || '',
+        companyDocument2: u.companyDocument2 || '',
+        isUserAgent: true,
+        createdAt: u.createdAt,
+        complianceScore: u.complianceScore ?? 100,
+        activeAlerts: u.activeAlerts ?? 0,
+        numberOfAudits: u.numberOfAudits ?? 0,
+        riskLevel: u.riskLevel ?? 'LOW'
       }));
 
       const merged = [...normalizedCompanies, ...normalizedUsers].sort((a, b) => {
@@ -169,7 +188,7 @@ export const getCompanies = async (req, res) => {
 export const getCompanyOverview = async (req, res) => {
   try {
     let company = await Company.findById(req.params.companyId)
-      .populate('agentId', 'firstName lastName name email role businessType');
+      .populate('agentId', 'firstName lastName name email role businessType profileImage profilePic avatar companyDocument1 companyDocument2');
 
     if (!company) {
       const user = await User.findById(req.params.companyId);
@@ -188,7 +207,9 @@ export const getCompanyOverview = async (req, res) => {
           designation: user.role === 'counsellor' ? 'Counsellor' : (user.businessType === 'b2c' ? 'B2C' : 'B2B'),
           office: agentProfile?.office || user.city || user.state || 'N/A',
           country: agentProfile?.country || user.country || 'N/A',
-          profileImage: user.profileImage || null,
+          profileImage: user.profileImage || user.profilePic || user.avatar || null,
+          companyDocument1: user.companyDocument1 || '',
+          companyDocument2: user.companyDocument2 || '',
           createdAt: user.createdAt
         },
         agent: user,
@@ -214,8 +235,9 @@ export const getCompanyOverview = async (req, res) => {
         designation: company.designation || 'B2B',
         office: agentProfile?.office || company.office || 'N/A',
         country: agentProfile?.country || company.country || 'N/A',
-        companyDocument1: company.companyDocument1,
-        companyDocument2: company.companyDocument2,
+        profileImage: company.agentId?.profileImage || company.agentId?.profilePic || company.agentId?.avatar || null,
+        companyDocument1: company.companyDocument1 || company.agentId?.companyDocument1 || '',
+        companyDocument2: company.companyDocument2 || company.agentId?.companyDocument2 || '',
         createdAt: company.createdAt
       },
       agent: company.agentId,
@@ -229,7 +251,7 @@ export const getCompanyOverview = async (req, res) => {
 export const getCompanyByIdForAdmin = async (req, res) => {
   try {
     const company = await Company.findById(req.params.companyId)
-      .populate('agentId', 'firstName lastName name email role businessType');
+      .populate('agentId', 'firstName lastName name email role businessType profileImage profilePic avatar companyDocument1 companyDocument2');
 
     if (!company) {
       const user = await User.findById(req.params.companyId);
@@ -244,8 +266,9 @@ export const getCompanyByIdForAdmin = async (req, res) => {
             designation: user.role === 'counsellor' ? 'Counsellor' : (user.businessType === 'b2c' ? 'B2C' : 'B2B'),
             office: user.city || user.state || 'N/A',
             country: user.country || 'N/A',
-            companyDocument1: '',
-            companyDocument2: '',
+            profileImage: user.profileImage || user.profilePic || user.avatar || null,
+            companyDocument1: user.companyDocument1 || '',
+            companyDocument2: user.companyDocument2 || '',
             createdAt: user.createdAt
           },
           agent: user,
@@ -262,11 +285,12 @@ export const getCompanyByIdForAdmin = async (req, res) => {
         founderName: company.founderName,
         emailId: company.emailId,
         mobileNumber: company.mobileNumber,
-        designation: company.designation,
+        designation: company.designation || 'B2B',
         office: company.office,
         country: company.country,
-        companyDocument1: company.companyDocument1,
-        companyDocument2: company.companyDocument2,
+        profileImage: company.agentId?.profileImage || company.agentId?.profilePic || company.agentId?.avatar || null,
+        companyDocument1: company.companyDocument1 || company.agentId?.companyDocument1 || '',
+        companyDocument2: company.companyDocument2 || company.agentId?.companyDocument2 || '',
         createdAt: company.createdAt
       },
       agent: company.agentId,
@@ -318,11 +342,13 @@ export const adminUpdateCompany = async (req, res) => {
   try {
     const { companyId } = req.params;
     let company = await Company.findById(companyId);
+    const cType = normalizeField(req.body.companyType || req.body.designation);
+
     if (!company) {
       // Fallback: check if B2B/B2C user agent or counsellor
       const user = await User.findById(companyId);
       if (user && ((user.role === 'agent' && ['b2b', 'b2c'].includes(user.businessType)) || user.role === 'counsellor')) {
-        const name = normalizeField(req.body.founderName || req.body.companyName);
+        const name = normalizeField(req.body.companyName || req.body.founderName);
         const nextFirstName = name.split(' ')[0] || user.firstName;
         const nextLastName = name.split(' ').slice(1).join(' ') || user.lastName;
         
@@ -331,13 +357,28 @@ export const adminUpdateCompany = async (req, res) => {
         user.name = name || user.name;
         user.email = normalizeField(req.body.emailId) || user.email;
         user.phone = normalizeField(req.body.mobileNumber) || user.phone;
-        user.country = normalizeField(req.body.country) || user.country;
-        user.city = normalizeField(req.body.office) || user.city;
+        user.country = normalizeField(req.body.country || req.body.addressLocation) || user.country;
+        user.city = normalizeField(req.body.office || req.body.addressLocation) || user.city;
         user.companyName = normalizeField(req.body.companyName) || user.companyName;
         
+        if (cType) {
+          if (cType === 'B2C') {
+            user.role = 'agent';
+            user.businessType = 'b2c';
+          } else if (cType === 'Counsellor') {
+            user.role = 'counsellor';
+            user.businessType = null;
+          } else {
+            user.role = 'agent';
+            user.businessType = 'b2b';
+          }
+        }
+
+        if (req.body.companyDocument1) user.companyDocument1 = normalizeField(req.body.companyDocument1);
+        if (req.body.companyDocument2) user.companyDocument2 = normalizeField(req.body.companyDocument2);
+
         await user.save();
         
-        // Also update AgentProfile if it exists to keep in sync
         const profile = await AgentProfile.findOne({ userId: user._id });
         if (profile) {
           profile.firstName = nextFirstName;
@@ -346,6 +387,7 @@ export const adminUpdateCompany = async (req, res) => {
           profile.mobileNumber = user.phone;
           profile.country = user.country;
           profile.office = user.city;
+          if (cType) profile.designation = cType;
           await profile.save();
         }
         
@@ -355,12 +397,12 @@ export const adminUpdateCompany = async (req, res) => {
     }
 
     company.companyName = normalizeField(req.body.companyName) || company.companyName;
-    company.founderName = normalizeField(req.body.founderName) || company.founderName;
+    company.founderName = normalizeField(req.body.founderName || req.body.companyName) || company.founderName;
     company.emailId = normalizeField(req.body.emailId) || company.emailId;
     company.mobileNumber = normalizeField(req.body.mobileNumber) || company.mobileNumber;
-    company.designation = normalizeField(req.body.designation) || company.designation;
-    company.office = normalizeField(req.body.office) || company.office;
-    company.country = normalizeField(req.body.country) || company.country;
+    company.designation = cType || company.designation;
+    company.office = normalizeField(req.body.office || req.body.addressLocation) || company.office;
+    company.country = normalizeField(req.body.country || req.body.addressLocation) || company.country;
 
     if (req.body.companyDocument1) company.companyDocument1 = normalizeField(req.body.companyDocument1);
     if (req.body.companyDocument2) company.companyDocument2 = normalizeField(req.body.companyDocument2);
@@ -380,6 +422,23 @@ export const adminUpdateCompany = async (req, res) => {
         user.email = company.emailId;
         user.phone = company.mobileNumber;
         user.companyName = company.companyName;
+        
+        if (cType) {
+          if (cType === 'B2C') {
+            user.role = 'agent';
+            user.businessType = 'b2c';
+          } else if (cType === 'Counsellor') {
+            user.role = 'counsellor';
+            user.businessType = null;
+          } else {
+            user.role = 'agent';
+            user.businessType = 'b2b';
+          }
+        }
+
+        if (req.body.companyDocument1) user.companyDocument1 = normalizeField(req.body.companyDocument1);
+        if (req.body.companyDocument2) user.companyDocument2 = normalizeField(req.body.companyDocument2);
+        
         await user.save();
 
         const profile = await AgentProfile.findOne({ userId: user._id });
@@ -390,6 +449,7 @@ export const adminUpdateCompany = async (req, res) => {
           profile.mobileNumber = user.phone;
           profile.country = user.country;
           profile.office = user.city;
+          if (cType) profile.designation = cType;
           await profile.save();
         }
       }
@@ -400,6 +460,7 @@ export const adminUpdateCompany = async (req, res) => {
     return res.status(500).json({ error: error.message });
   }
 };
+
 
 export const adminDeleteCompany = async (req, res) => {
   try {

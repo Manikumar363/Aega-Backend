@@ -24,7 +24,7 @@ export const submitContactInquiry = async (req, res) => {
       emailAddress: email.trim(),
       phoneNumber: phone ? phone.trim() : 'N/A',
       countryOfResidence: 'N/A',
-      agentNameOrCompany: 'Public Web Visitor',
+      agentNameOrCompany: 'N/A',
       aegaReferenceNumber: referenceNumber,
       typeOfComplaint: subject ? subject.trim() : 'General Support Inquiry',
       description: message.trim(),

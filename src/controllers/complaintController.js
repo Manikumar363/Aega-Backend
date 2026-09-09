@@ -1,8 +1,11 @@
+import mongoose from 'mongoose';
 import Complaint from '../models/complaint.js';
 import University from '../models/university.js';
 import AgentProfile from '../models/agentProfile.js';
 import Company from '../models/company.js';
-import { sendComplaintReplyEmail, sendComplaintRaisedEmail } from '../utils/mailer.js';
+import User from '../models/user.js';
+import { sendComplaintReplyEmail, sendComplaintRaisedEmail, sendComplaintSubmittedConfirmationEmail } from '../utils/mailer.js';
+
 
 const normalizeText = (value) => String(value || '').trim();
 
@@ -69,6 +72,17 @@ export const createComplaint = async (req, res) => {
 
     const complaint = new Complaint(complaintPayload);
     await complaint.save();
+
+    // Trigger confirmation email to complainant in background
+    sendComplaintSubmittedConfirmationEmail({
+      email: complaint.emailAddress,
+      fullName: `${complaint.firstName} ${complaint.lastName}`.trim(),
+      complaintId: complaint.aegaReferenceNumber || complaint._id,
+      typeOfComplaint: complaint.typeOfComplaint,
+      targetName: complaint.agentNameOrCompany
+    }).catch((err) => {
+      console.error('Error sending complaint confirmation email:', err.message);
+    });
 
     return res.status(201).json({
       message: 'Complaint submitted successfully.',
@@ -215,40 +229,56 @@ export const raiseTargetComplaint = async (req, res) => {
     let targetEmail = null;
     let targetName = '';
 
+    const isValidObjId = mongoose.Types.ObjectId.isValid(targetId);
+
     if (targetType.toLowerCase() === 'university') {
-      const university = await University.findById(targetId);
+      let university = isValidObjId ? await University.findById(targetId) : null;
+      if (!university && isValidObjId) {
+        university = await University.findOne({ userId: targetId });
+      }
+      if (!university) {
+        university = await University.findOne({
+          $or: [{ name: targetId }, { email: targetId }]
+        });
+      }
       if (university) {
         targetEmail = university.email;
         targetName = university.name;
-      } else {
+      } else if (isValidObjId) {
         const user = await User.findById(targetId);
         if (user) {
           targetEmail = user.email;
-          targetName = user.name || user.companyName;
+          targetName = user.name || user.companyName || 'University Member';
         }
       }
     } else if (targetType.toLowerCase() === 'agent') {
-      const agent = await AgentProfile.findById(targetId);
+      let agent = isValidObjId ? await AgentProfile.findById(targetId) : null;
+      if (!agent && isValidObjId) {
+        agent = await AgentProfile.findOne({ userId: targetId });
+      }
       if (agent) {
         targetEmail = agent.emailId;
         targetName = agent.fullName;
-      } else {
+      } else if (isValidObjId) {
         const user = await User.findById(targetId);
         if (user) {
           targetEmail = user.email;
-          targetName = user.name || `${user.firstName || ''} ${user.lastName || ''}`.trim();
+          targetName = user.name || `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Agent Member';
         }
       }
     } else if (targetType.toLowerCase() === 'company') {
-      const company = await Company.findById(targetId);
+      let company = isValidObjId ? await Company.findById(targetId) : null;
+      if (!company && isValidObjId) {
+        company = await Company.findOne({ agentId: targetId });
+      }
       if (company) {
         targetEmail = company.emailId || company.email;
         targetName = company.companyName || company.name;
-      } else {
+      } else if (isValidObjId) {
         const user = await User.findById(targetId);
         if (user) {
           targetEmail = user.email;
-          targetName = user.companyName || user.name;
+          targetName = user.companyName || user.name || 'Company Member';
         }
       }
     }
