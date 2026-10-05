@@ -51,9 +51,11 @@ export const createCompany = async (req, res) => {
       });
     }
 
-    // Duplicate email check across User and Company collections
-    const existingCompany = await Company.findOne({ emailId: companyData.emailId });
-    const existingUser = await User.findOne({ email: companyData.emailId });
+    // Duplicate email check across User and Company collections in parallel
+    const [existingCompany, existingUser] = await Promise.all([
+      Company.findOne({ emailId: companyData.emailId }),
+      User.findOne({ email: companyData.emailId })
+    ]);
 
     if (existingCompany || existingUser) {
       return res.status(400).json({
@@ -80,16 +82,14 @@ export const createCompany = async (req, res) => {
     const company = new Company(companyData);
     await company.save();
 
-    // Send credentials email
-    try {
-      await sendAgentCredentialsEmail({
-        email: companyData.emailId,
-        fullName: companyData.founderName || companyData.companyName,
-        password: tempPassword
-      });
-    } catch (emailErr) {
+    // Send credentials email asynchronously
+    sendAgentCredentialsEmail({
+      email: companyData.emailId,
+      fullName: companyData.founderName || companyData.companyName,
+      password: tempPassword
+    }).catch((emailErr) => {
       console.error('Failed to send credentials email:', emailErr.message);
-    }
+    });
 
     return res.status(201).json({
       message: 'Company added successfully',
@@ -561,15 +561,13 @@ export const adminCreateCompany = async (req, res) => {
     const company = new Company(companyData);
     await company.save();
 
-    try {
-      await sendAgentCredentialsEmail({
-        email: emailId,
-        fullName: companyName,
-        password: tempPassword
-      });
-    } catch (emailErr) {
+    sendAgentCredentialsEmail({
+      email: emailId,
+      fullName: companyName,
+      password: tempPassword
+    }).catch((emailErr) => {
       console.error('Failed to send credentials email:', emailErr.message);
-    }
+    });
 
     return res.status(201).json({
       message: 'Company added successfully',

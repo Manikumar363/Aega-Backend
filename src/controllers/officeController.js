@@ -1,4 +1,5 @@
 import Office from '../models/office.js';
+import User from '../models/user.js';
 
 const normalizeText = (v) => String(v || '').trim();
 

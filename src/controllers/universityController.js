@@ -102,9 +102,11 @@ export const createUniversity = async (req, res) => {
 
     const cleanEmail = email.trim().toLowerCase();
 
-    // Check for duplicate email in User & University collections
-    const existingUni = await University.findOne({ email: cleanEmail });
-    const existingUser = await User.findOne({ email: cleanEmail });
+    // Check for duplicate email in User & University collections in parallel
+    const [existingUni, existingUser] = await Promise.all([
+      University.findOne({ email: cleanEmail }),
+      User.findOne({ email: cleanEmail })
+    ]);
     if (existingUni || existingUser) {
       return res.status(409).json({
         success: false,
@@ -233,13 +235,21 @@ export const updateUniversity = async (req, res) => {
       });
     }
 
-    // Only university owner, creator, or admin can update
-    const isOwner = String(university.userId || '') === String(userId) || String(university.createdBy || '') === String(userId);
+    // Only university owner, creator, admin, or matching email user can update
+    const userEmail = req.user?.email ? req.user.email.toLowerCase().trim() : '';
+    const uniEmail = university.email ? university.email.toLowerCase().trim() : '';
+    const isOwner = String(university.userId || '') === String(userId) ||
+                    String(university.createdBy || '') === String(userId) ||
+                    (req.user.role === 'university' && userEmail && uniEmail === userEmail);
     if (!isOwner && req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
         message: 'Not authorized to update this university'
       });
+    }
+
+    if (!university.userId && req.user.role === 'university') {
+      university.userId = userId;
     }
 
     // Update allowed fields
@@ -320,8 +330,36 @@ export const updateUniversity = async (req, res) => {
 
 export const getMyUniversity = async (req, res) => {
   try {
-    const university = await University.findOne({ userId: req.user.id })
+    let university = await University.findOne({ userId: req.user.id })
       .populate('userId', 'email phone name firstName lastName documents profileImage companyDocument1 companyDocument2 city region country');
+
+    if (!university && req.user?.email) {
+      university = await University.findOne({ email: req.user.email.trim().toLowerCase() })
+        .populate('userId', 'email phone name firstName lastName documents profileImage companyDocument1 companyDocument2 city region country');
+      if (university && !university.userId) {
+        university.userId = req.user.id;
+        await university.save();
+      }
+    }
+
+    if (!university) {
+      const user = await User.findById(req.user.id);
+      if (user) {
+        const uniName = user.companyName || user.universityName || user.name || `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email.split('@')[0];
+        university = new University({
+          userId: user._id,
+          name: uniName,
+          email: user.email,
+          phone: user.phone || null,
+          city: user.city || null,
+          country: user.country || 'United Kingdom',
+          status: 'active'
+        });
+        await university.save();
+        university = await University.findById(university._id)
+          .populate('userId', 'email phone name firstName lastName documents profileImage companyDocument1 companyDocument2 city region country');
+      }
+    }
 
     if (!university) {
       return res.status(404).json({

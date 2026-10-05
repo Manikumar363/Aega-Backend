@@ -57,11 +57,13 @@ export const createUniversityRequest = async (req, res) => {
       : await University.findOne({ name: universityName });
 
     if (!university && email) {
-      // Check duplicate email
-      const existingUni = await University.findOne({ email });
-      const existingUser = await User.findOne({ email });
+      // Check duplicate email in parallel
+      const [existingUni, existingUser] = await Promise.all([
+        University.findOne({ email }).lean(),
+        User.findOne({ email }).lean()
+      ]);
       if (existingUni || existingUser) {
-        return res.status(409).json({ error: 'University already exist with this emailid' });
+        return res.status(409).json({ error: 'University already exist with this emailid', message: 'University already exist with this emailid' });
       }
 
       // Create linked user
@@ -75,13 +77,15 @@ export const createUniversityRequest = async (req, res) => {
       });
       await newUser.save();
 
-      // Notify the university with login credentials in background
-      sendUniversityCredentialsEmail({
-        email,
-        fullName: universityName,
-        password: tempPassword
-      }).catch((mailErr) => {
-        console.error('Failed to send university credentials email from request in background:', mailErr);
+      // Notify the university with login credentials in background (non-blocking)
+      setImmediate(() => {
+        sendUniversityCredentialsEmail({
+          email,
+          fullName: universityName,
+          password: tempPassword
+        }).catch((mailErr) => {
+          console.error('Failed to send university credentials email from request in background:', mailErr);
+        });
       });
 
       university = new University({
@@ -104,7 +108,7 @@ export const createUniversityRequest = async (req, res) => {
       agentId: req.user.id,
       universityId: university._id,
       status: 'pending'
-    });
+    }).lean();
 
     if (existingPending) {
       return res.status(409).json({ error: 'A pending request already exists for this university.' });
@@ -129,7 +133,7 @@ export const createUniversityRequest = async (req, res) => {
     });
   } catch (error) {
     if (error.code === 11000) {
-      return res.status(409).json({ error: 'Company already exist with this emailid' });
+      return res.status(409).json({ error: 'University already exist with this emailid', message: 'University already exist with this emailid' });
     }
     return res.status(500).json({ error: error.message });
   }
@@ -315,9 +319,12 @@ export const createAgent = async (req, res) => {
       return res.status(400).json({ error: 'Please fill in all mandatory fields.' });
     }
 
-    const existingUser = await User.findOne({ email: payload.emailId });
-    if (existingUser) {
-      return res.status(409).json({ error: 'Agent already exist with this emailid' });
+    const [existingUser, existingProfile] = await Promise.all([
+      User.findOne({ email: payload.emailId }).lean(),
+      AgentProfile.findOne({ emailId: payload.emailId }).lean()
+    ]);
+    if (existingUser || existingProfile) {
+      return res.status(409).json({ error: 'Company already exist with this emailid', message: 'Company already exist with this emailid' });
     }
 
     const authorization = normalizeAuthorization(req.body.authorization);
@@ -420,6 +427,9 @@ export const createAgent = async (req, res) => {
 
     return res.status(201).json(baseResponse);
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ error: 'Company already exist with this emailid', message: 'Company already exist with this emailid' });
+    }
     return res.status(500).json({ error: error.message });
   }
 };

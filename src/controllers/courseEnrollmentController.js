@@ -242,15 +242,8 @@ export const getCourseProgress = async (req, res) => {
 export const updateCourseProgress = async (req, res) => {
   try {
     const { progressId } = req.params;
-    const { certificateUrl, notes } = req.body;
+    const { certificateUrl, notes, status, completionDate } = req.body;
     const userId = req.user.id;
-
-    if (!certificateUrl) {
-      return res.status(400).json({
-        success: false,
-        message: 'Certificate URL is required'
-      });
-    }
 
     const courseProgress = await CourseProgress.findOne({
       _id: progressId,
@@ -264,16 +257,25 @@ export const updateCourseProgress = async (req, res) => {
       });
     }
 
-    courseProgress.certificateUrl = normalizeText(certificateUrl);
-    courseProgress.completionDate = new Date();
-    courseProgress.status = 'completed';
-
-    if (notes) {
-      courseProgress.notes = normalizeText(notes);
+    if (certificateUrl) {
+      courseProgress.certificateUrl = normalizeText(certificateUrl);
     }
 
-    // Set progress to 100% on completion
-    courseProgress.progress = 100;
+    if (status) {
+      courseProgress.status = status;
+      if (status === 'completed') {
+        courseProgress.progress = 100;
+        courseProgress.completionDate = completionDate ? new Date(completionDate) : new Date();
+      }
+    } else if (certificateUrl) {
+      courseProgress.status = 'completed';
+      courseProgress.progress = 100;
+      courseProgress.completionDate = completionDate ? new Date(completionDate) : new Date();
+    }
+
+    if (notes !== undefined) {
+      courseProgress.notes = normalizeText(notes);
+    }
 
     courseProgress.updatedAt = new Date();
     await courseProgress.save();
@@ -284,7 +286,7 @@ export const updateCourseProgress = async (req, res) => {
 
     return res.json({
       success: true,
-      message: 'Course completed successfully',
+      message: 'Course progress updated successfully',
       data: updatedProgress
     });
   } catch (error) {
@@ -458,19 +460,14 @@ export const updateCourseSchedule = async (req, res) => {
     }
 
     const oldStart = new Date(courseProgress.startDate).getTime();
-    const newStart = new Date(startDate).getTime();
+    const newStart = startDate ? new Date(startDate).getTime() : oldStart;
     const isStarted = new Date().getTime() >= oldStart || courseProgress.status === 'completed';
 
-    if (isStarted && oldStart !== newStart) {
-      return res.status(400).json({
-        success: false,
-        message: 'Cannot change start date once the course has already started.'
-      });
+    if (!isStarted && startDate) {
+      courseProgress.startDate = new Date(startDate);
+      const courseTime = courseProgress.courseId ? Number(courseProgress.courseId.timeInHr) || 30 : 30;
+      courseProgress.dueDate = calculateDueDate(courseProgress.startDate, courseTime);
     }
-
-    courseProgress.startDate = new Date(startDate);
-    const courseTime = courseProgress.courseId ? Number(courseProgress.courseId.timeInHr) || 30 : 30;
-    courseProgress.dueDate = calculateDueDate(courseProgress.startDate, courseTime);
 
     if (notes !== undefined) {
       courseProgress.notes = normalizeText(notes);

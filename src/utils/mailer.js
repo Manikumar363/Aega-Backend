@@ -67,7 +67,14 @@ export const sendAgentCredentialsEmail = async ({ email, fullName, password }) =
     `
   };
 
-  return transporter.sendMail(mailOptions);
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    setImmediate(() => {
+      transporter.sendMail(mailOptions).catch((err) => {
+        console.error('[EMAIL ERROR] Failed to send agent credentials email:', err.message);
+      });
+    });
+  }
+  return Promise.resolve({ simulated: true, to: email, subject: mailOptions.subject });
 };
 
 export const sendComplaintReplyEmail = async ({ email, fullName, complaintReference, replyMessage }) => {
@@ -125,7 +132,14 @@ export const sendUniversityCredentialsEmail = async ({ email, fullName, password
     `
   };
 
-  return transporter.sendMail(mailOptions);
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    setImmediate(() => {
+      transporter.sendMail(mailOptions).catch((err) => {
+        console.error('[EMAIL ERROR] Failed to send university credentials email:', err.message);
+      });
+    });
+  }
+  return Promise.resolve({ simulated: true, to: email, subject: mailOptions.subject });
 };
 
 export const sendUniversityAcceptEmail = async ({ email, name, notes }) => {

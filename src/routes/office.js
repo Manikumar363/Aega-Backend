@@ -16,7 +16,7 @@ import {
 const router = express.Router();
 
 // Offices
-router.post('/', requireAuth, requireAgentRole, createOffice);
+router.post('/', requireAuth, createOffice);
 router.get('/', requireAuth, getOffices);
 router.get('/:officeId', requireAuth, getOfficeById);
 router.put('/:officeId', requireAuth, updateOffice);

@@ -73,7 +73,24 @@ export const getCdpCourses = async (req, res) => {
     }
 
     if (courseFor) {
-      filterQuery.courseFor = normalizeText(courseFor).toLowerCase();
+      const cFor = normalizeText(courseFor).toLowerCase();
+      if (cFor === 'university' || cFor === 'universities') {
+        filterQuery.$or = [
+          { courseFor: { $in: ['universities', 'university', 'all', 'everyone'] } },
+          { courseFor: { $exists: false } },
+          { courseFor: null },
+          { courseFor: '' }
+        ];
+      } else if (cFor === 'agent' || cFor === 'agents') {
+        filterQuery.$or = [
+          { courseFor: { $in: ['agents', 'agent', 'all', 'everyone'] } },
+          { courseFor: { $exists: false } },
+          { courseFor: null },
+          { courseFor: '' }
+        ];
+      } else {
+        filterQuery.courseFor = cFor;
+      }
     }
 
     if (duration) {

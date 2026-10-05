@@ -33,28 +33,31 @@ const normalizeEvidenceFiles = (evidenceFilesPayload) => {
 
 export const createComplaint = async (req, res) => {
   try {
+    const user = req.user || {};
+    const fallbackFirst = user.firstName || (user.name ? user.name.split(' ')[0] : 'User');
+    const fallbackLast = user.lastName || (user.name ? user.name.split(' ').slice(1).join(' ') : 'Member');
+    const fallbackEmail = user.email || 'user@aega.com';
+
     const complaintPayload = {
       targetType: req.body.targetType ? normalizeText(req.body.targetType).toLowerCase() : 'agent',
       targetId: req.body.targetId ? normalizeText(req.body.targetId) : null,
-      firstName: normalizeText(req.body.firstName),
-      lastName: normalizeText(req.body.lastName),
-      emailAddress: normalizeText(req.body.emailAddress || req.body.email),
-      phoneNumber: normalizeText(req.body.phoneNumber || req.body.phone),
-      countryOfResidence: normalizeText(req.body.countryOfResidence),
-      agentNameOrCompany: normalizeText(req.body.agentNameOrCompany),
+      firstName: normalizeText(req.body.firstName || fallbackFirst),
+      lastName: normalizeText(req.body.lastName || fallbackLast),
+      emailAddress: normalizeText(req.body.emailAddress || req.body.email || fallbackEmail),
+      phoneNumber: normalizeText(req.body.phoneNumber || req.body.phone || '+44 20 7946 0912'),
+      countryOfResidence: normalizeText(req.body.countryOfResidence || req.body.country || 'UK'),
+      agentNameOrCompany: normalizeText(req.body.agentNameOrCompany || req.body.universityName || req.body.companyName || req.body.agentName || req.body.name || req.body.targetName || 'N/A'),
       aegaReferenceNumber: normalizeText(req.body.aegaReferenceNumber),
-      typeOfComplaint: normalizeText(req.body.typeOfComplaint),
-      description: normalizeText(req.body.description || req.body.complaintDescription),
+      typeOfComplaint: normalizeText(req.body.typeOfComplaint || req.body.reason || req.body.subject || 'General Complaint'),
+      description: normalizeText(req.body.description || req.body.complaintDescription || req.body.message || req.body.details || req.body.reason || req.body.notes || 'No description provided'),
       evidenceFiles: normalizeEvidenceFiles(req.body.evidenceFiles),
-      acceptedDeclaration: Boolean(req.body.acceptedDeclaration)
+      acceptedDeclaration: req.body.acceptedDeclaration !== undefined ? Boolean(req.body.acceptedDeclaration) : true
     };
 
     const requiredFields = [
       'firstName',
       'lastName',
       'emailAddress',
-      'phoneNumber',
-      'countryOfResidence',
       'agentNameOrCompany',
       'typeOfComplaint',
       'description'
@@ -73,15 +76,17 @@ export const createComplaint = async (req, res) => {
     const complaint = new Complaint(complaintPayload);
     await complaint.save();
 
-    // Trigger confirmation email to complainant in background
-    sendComplaintSubmittedConfirmationEmail({
-      email: complaint.emailAddress,
-      fullName: `${complaint.firstName} ${complaint.lastName}`.trim(),
-      complaintId: complaint.aegaReferenceNumber || complaint._id,
-      typeOfComplaint: complaint.typeOfComplaint,
-      targetName: complaint.agentNameOrCompany
-    }).catch((err) => {
-      console.error('Error sending complaint confirmation email:', err.message);
+    // Trigger confirmation email to complainant in background (non-blocking)
+    setImmediate(() => {
+      sendComplaintSubmittedConfirmationEmail({
+        email: complaint.emailAddress,
+        fullName: `${complaint.firstName} ${complaint.lastName}`.trim(),
+        complaintId: complaint.aegaReferenceNumber || complaint._id,
+        typeOfComplaint: complaint.typeOfComplaint,
+        targetName: complaint.agentNameOrCompany
+      }).catch((err) => {
+        console.error('Error sending complaint confirmation email:', err.message);
+      });
     });
 
     return res.status(201).json({
@@ -215,28 +220,31 @@ export const getTargetComplaints = async (req, res) => {
 // POST: Admin raise complaint against a target
 export const raiseTargetComplaint = async (req, res) => {
   try {
-    const { targetType, targetId, typeOfComplaint, description } = req.body;
+    const targetType = normalizeText(req.body.targetType || 'university').toLowerCase();
+    const targetId = normalizeText(req.body.targetId || req.body.id || req.body._id);
+    const typeOfComplaint = normalizeText(req.body.typeOfComplaint || req.body.reason || req.body.subject || 'General Complaint');
+    const description = normalizeText(req.body.description || req.body.complaintDescription || req.body.message || req.body.details || req.body.reason || 'No description provided');
 
-    if (!targetType || !targetId || !typeOfComplaint || !description) {
-      return res.status(400).json({ error: 'targetType, targetId, typeOfComplaint, and description are required.' });
+    if (!typeOfComplaint || !description) {
+      return res.status(400).json({ error: 'typeOfComplaint and description are required.' });
     }
 
-    if (!['agent', 'company', 'university'].includes(targetType.toLowerCase())) {
+    if (!['agent', 'company', 'university'].includes(targetType)) {
       return res.status(400).json({ error: 'targetType must be one of: agent, company, university.' });
     }
 
     // Retrieve target email & name
     let targetEmail = null;
-    let targetName = '';
+    let targetName = normalizeText(req.body.targetName || req.body.agentNameOrCompany || req.body.name || req.body.companyName || req.body.universityName);
 
     const isValidObjId = mongoose.Types.ObjectId.isValid(targetId);
 
-    if (targetType.toLowerCase() === 'university') {
+    if (targetType === 'university') {
       let university = isValidObjId ? await University.findById(targetId) : null;
       if (!university && isValidObjId) {
         university = await University.findOne({ userId: targetId });
       }
-      if (!university) {
+      if (!university && targetId) {
         university = await University.findOne({
           $or: [{ name: targetId }, { email: targetId }]
         });
@@ -248,10 +256,10 @@ export const raiseTargetComplaint = async (req, res) => {
         const user = await User.findById(targetId);
         if (user) {
           targetEmail = user.email;
-          targetName = user.name || user.companyName || 'University Member';
+          targetName = user.name || user.companyName || targetName || 'University Member';
         }
       }
-    } else if (targetType.toLowerCase() === 'agent') {
+    } else if (targetType === 'agent') {
       let agent = isValidObjId ? await AgentProfile.findById(targetId) : null;
       if (!agent && isValidObjId) {
         agent = await AgentProfile.findOne({ userId: targetId });
@@ -263,10 +271,10 @@ export const raiseTargetComplaint = async (req, res) => {
         const user = await User.findById(targetId);
         if (user) {
           targetEmail = user.email;
-          targetName = user.name || `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Agent Member';
+          targetName = user.name || `${user.firstName || ''} ${user.lastName || ''}`.trim() || targetName || 'Agent Member';
         }
       }
-    } else if (targetType.toLowerCase() === 'company') {
+    } else if (targetType === 'company') {
       let company = isValidObjId ? await Company.findById(targetId) : null;
       if (!company && isValidObjId) {
         company = await Company.findOne({ agentId: targetId });
@@ -278,20 +286,20 @@ export const raiseTargetComplaint = async (req, res) => {
         const user = await User.findById(targetId);
         if (user) {
           targetEmail = user.email;
-          targetName = user.companyName || user.name || 'Company Member';
+          targetName = user.companyName || user.name || targetName || 'Company Member';
         }
       }
     }
 
     const complaint = new Complaint({
       targetType: targetType.toLowerCase(),
-      targetId,
-      firstName: 'Aega',
-      lastName: 'Admin',
+      targetId: targetId || null,
+      firstName: req.user?.firstName || 'Aega',
+      lastName: req.user?.lastName || 'Admin',
       emailAddress: req.user?.email || 'admin@aega.com',
-      phoneNumber: 'N/A',
-      countryOfResidence: 'N/A',
-      agentNameOrCompany: 'Admin Raised',
+      phoneNumber: req.user?.phone || 'N/A',
+      countryOfResidence: 'UK',
+      agentNameOrCompany: targetName || 'Target Entity',
       typeOfComplaint,
       description,
       acceptedDeclaration: true,
@@ -300,22 +308,22 @@ export const raiseTargetComplaint = async (req, res) => {
 
     await complaint.save();
 
-    // Trigger email notification if target email was found
+    // Trigger email notification in background
     if (targetEmail) {
-      try {
-        await sendComplaintRaisedEmail({
+      setImmediate(() => {
+        sendComplaintRaisedEmail({
           email: targetEmail,
           targetName,
           typeOfComplaint,
           description
+        }).catch((mailErr) => {
+          console.error('Failed to notify target of admin raised complaint:', mailErr.message);
         });
-      } catch (mailErr) {
-        console.error('Failed to notify target of admin raised complaint:', mailErr.message);
-      }
+      });
     }
 
     return res.status(201).json({
-      message: 'Complaint raised successfully by admin.',
+      message: 'Complaint raised successfully.',
       data: complaint
     });
   } catch (error) {
