@@ -1,10 +1,19 @@
+import crypto from 'crypto';
 import User from '../models/user.js';
 import Subscription from '../models/subscription.js';
+import PaymentTransaction from '../models/paymentTransaction.js';
 import flywireService from '../services/flywireService.js';
+import revolutService from '../services/revolutService.js';
 
 const safeUnixToDate = (value) => {
   if (!value || typeof value !== 'number') return null;
   return new Date(value * 1000);
+};
+
+const safeIsoDate = (value) => {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
 };
 
 // Calculate exact yearly membership fee in GBP
@@ -61,6 +70,777 @@ export const calculateYearlyFeeGbp = ({
 
   return baseAmount;
 };
+
+/**
+ * Resolve frontend redirect URL safely.
+ */
+function resolveFrontendReturnUrl(candidateUrl, fallbackPath) {
+  const frontendDomain = (process.env.FRONTEND_URL || 'http://localhost:4000').replace(/\/$/, '');
+  if (!candidateUrl || typeof candidateUrl !== 'string') {
+    return `${frontendDomain}${fallbackPath}`;
+  }
+  try {
+    const parsed = new URL(candidateUrl);
+    if (['http:', 'https:'].includes(parsed.protocol)) {
+      return parsed.toString();
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return `${frontendDomain}${fallbackPath}`;
+}
+
+/**
+ * Shared membership activation helper.
+ * Must ONLY be called after server-side Revolut API verification or verified webhook confirmation.
+ */
+async function activateVerifiedRevolutMembership({
+  userId,
+  txRecord = null,
+  orderId = null,
+  subscriptionId = null,
+  orderData = null,
+  subscriptionData = null
+}) {
+  const resolvedUserId = userId || txRecord?.userId;
+  if (!resolvedUserId) {
+    throw new Error('Cannot activate membership without a userId.');
+  }
+
+  const now = new Date();
+  const oneYearLater = new Date(now);
+  oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
+
+  const periodStart =
+    safeIsoDate(subscriptionData?.current_cycle_start) ||
+    safeIsoDate(subscriptionData?.created_at) ||
+    now;
+  const periodEnd =
+    safeIsoDate(subscriptionData?.current_cycle_end) ||
+    safeIsoDate(subscriptionData?.next_billing_date) ||
+    oneYearLater;
+
+  let sub = await Subscription.findOne({ userId: resolvedUserId });
+  if (!sub) {
+    sub = new Subscription({ userId: resolvedUserId });
+  }
+
+  const planName = txRecord?.planName || sub.planName || 'Elements';
+  const category = txRecord?.category || sub.category || 'agent';
+  const educatorType = txRecord?.educatorType ?? sub.educatorType ?? null;
+  const pricingModel = txRecord?.pricingModel || sub.pricingModel || 'overview';
+  const officesCount = txRecord?.officesCount || sub.officesCount || 1;
+  const agentsCount = txRecord?.agentsCount ?? sub.agentsCount ?? null;
+  const tier = txRecord?.tier ?? sub.tier ?? null;
+  const businessModel = txRecord?.businessModel ?? sub.businessModel ?? null;
+  const isStartup = txRecord?.isStartup ?? sub.isStartup ?? false;
+  const hasIcefDiscount = txRecord?.hasIcefDiscount ?? sub.hasIcefDiscount ?? false;
+
+  const orderAmountMinor =
+    typeof orderData?.amount === 'number'
+      ? orderData.amount
+      : typeof orderData?.order_amount?.value === 'number'
+        ? orderData.order_amount.value
+        : txRecord?.amountMinor || 0;
+
+  const amountPaidGbp =
+    txRecord?.amountPaidGbp ||
+    (orderAmountMinor > 0 ? Math.round(orderAmountMinor / 100) : sub.amountPaidGbp || 0);
+
+  sub.planName = planName;
+  sub.category = category;
+  sub.educatorType = educatorType;
+  sub.pricingModel = pricingModel;
+  sub.officesCount = officesCount;
+  sub.agentsCount = agentsCount;
+  sub.tier = tier;
+  sub.businessModel = businessModel;
+  sub.isStartup = isStartup;
+  sub.hasIcefDiscount = hasIcefDiscount;
+  sub.amountPaidGbp = amountPaidGbp;
+  sub.amountMinor = orderAmountMinor || amountPaidGbp * 100;
+  sub.currency = (orderData?.currency || orderData?.order_amount?.currency || txRecord?.currency || 'GBP').toUpperCase();
+  sub.billingCycle = 'yearly';
+
+  sub.paymentProvider = 'revolut';
+  sub.provider = 'revolut';
+  sub.revolutCustomerId =
+    subscriptionData?.customer_id ||
+    orderData?.customer?.id ||
+    txRecord?.revolutCustomerId ||
+    sub.revolutCustomerId;
+  sub.revolutSubscriptionId =
+    subscriptionId ||
+    subscriptionData?.id ||
+    orderData?.subscription_data?.subscription_id ||
+    txRecord?.revolutSubscriptionId ||
+    sub.revolutSubscriptionId;
+  sub.revolutOrderId = orderId || orderData?.id || txRecord?.revolutOrderId || sub.revolutOrderId;
+  sub.revolutSetupOrderId =
+    subscriptionData?.setup_order_id || sub.revolutSetupOrderId || sub.revolutOrderId;
+
+  sub.providerCustomerId = sub.revolutCustomerId || sub.providerCustomerId;
+  sub.providerSubscriptionId = sub.revolutSubscriptionId || sub.providerSubscriptionId;
+  sub.providerPaymentId = sub.revolutOrderId || sub.providerPaymentId;
+
+  sub.status = 'active';
+  sub.currentPeriodStart = periodStart;
+  sub.currentPeriodEnd = periodEnd;
+  sub.nextBillingDate = safeIsoDate(subscriptionData?.next_billing_date) || periodEnd;
+  sub.cancelAtPeriodEnd = false;
+  sub.canceledAt = null;
+  sub.updatedAt = now;
+
+  await sub.save();
+
+  if (txRecord) {
+    txRecord.subscriptionId = sub._id;
+    txRecord.status = 'completed';
+    txRecord.paidAt = txRecord.paidAt || safeIsoDate(orderData?.completed_at) || now;
+    txRecord.paymentMethodType =
+      orderData?.payments?.[0]?.payment_method?.type || txRecord.paymentMethodType || 'card';
+    txRecord.revolutOrderId = sub.revolutOrderId;
+    txRecord.revolutSubscriptionId = sub.revolutSubscriptionId;
+    txRecord.updatedAt = now;
+    await txRecord.save();
+  }
+
+  await User.findByIdAndUpdate(resolvedUserId, {
+    hasActiveSubscription: true,
+    subscription: sub._id
+  });
+
+  return sub;
+}
+
+/**
+ * Revolut Hosted Checkout + Recurring Subscription Creation
+ * POST /api/subscription/revolut/create-checkout-session
+ */
+export const createRevolutCheckoutSession = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const {
+      planName,
+      category = 'agent',
+      pricingModel = 'overview',
+      officesCount = 1,
+      agentsCount = null,
+      tier = null,
+      businessModel = null,
+      isStartup = false,
+      hasIcefDiscount = false,
+      educatorType = 'single_hei',
+      successUrl: clientSuccessUrl
+    } = req.body;
+
+    if (!['Elements', 'Pro', 'Customised'].includes(planName)) {
+      return res.status(400).json({ error: 'Invalid plan selected.' });
+    }
+
+    if (planName === 'Customised' || educatorType === 'multi_campus') {
+      return res.status(400).json({
+        error: 'Customised / Network Rate plans require Price on Application (POA). Please contact sales.'
+      });
+    }
+
+    if (!revolutService.isConfigured()) {
+      return res.status(503).json({
+        error: 'Revolut sandbox credentials (REVOLUT_API_KEY) are not configured on the server.'
+      });
+    }
+
+    const amountGbp = calculateYearlyFeeGbp({
+      planName,
+      category,
+      officesCount,
+      pricingModel,
+      isStartup,
+      hasIcefDiscount,
+      educatorType
+    });
+
+    if (amountGbp <= 0) {
+      return res.status(400).json({ error: 'Invalid price calculated.' });
+    }
+
+    const amountMinor = amountGbp * 100; // GBP in pence
+    const setupOrderRedirectUrl = resolveFrontendReturnUrl(
+      clientSuccessUrl,
+      `/pricing?success=true&provider=revolut&plan=${encodeURIComponent(planName)}`
+    );
+
+    const existingSub = await Subscription.findOne({ userId });
+
+    // 1. Create or reuse Revolut Customer
+    const revolutCustomer = await revolutService.getOrCreateCustomer({
+      user,
+      existingCustomerId: existingSub?.revolutCustomerId
+    });
+
+    // 2. Create or reuse Revolut Subscription Plan + Variation (P1Y)
+    const { revolutPlanId, revolutPlanVariationId } =
+      await revolutService.getOrCreateSubscriptionPlan({
+        planName,
+        category,
+        amountMinor,
+        currency: 'GBP',
+        cycleDuration: 'P1Y'
+      });
+
+    // 3. Create Revolut Subscription (starts in pending & creates setup_order_id)
+    const idempotencyKey = crypto.randomUUID();
+    const externalReference = `aega_${userId}_${planName}_${Date.now()}`;
+
+    const revolutSub = await revolutService.createSubscription({
+      planVariationId: revolutPlanVariationId,
+      customerId: revolutCustomer.id,
+      externalReference,
+      setupOrderRedirectUrl,
+      idempotencyKey
+    });
+
+    const setupOrderId = revolutSub?.setup_order_id;
+    if (!setupOrderId) {
+      throw new Error('Revolut subscription did not return a setup_order_id.');
+    }
+
+    // 4. Retrieve setup order to obtain Revolut Hosted Checkout URL
+    const setupOrder = await revolutService.getOrder(setupOrderId);
+    const checkoutUrl = setupOrder?.checkout_url;
+
+    if (!checkoutUrl) {
+      throw new Error('Revolut setup order did not return a checkout_url.');
+    }
+
+    // 5. Log pending transaction (membership stays unactivated until verified!)
+    await PaymentTransaction.create({
+      userId,
+      subscriptionId: existingSub?._id || null,
+      provider: 'revolut',
+      revolutOrderId: setupOrderId,
+      orderId: setupOrderId,
+      revolutSubscriptionId: revolutSub.id,
+      revolutCustomerId: revolutCustomer.id,
+      planName,
+      category,
+      educatorType,
+      pricingModel,
+      officesCount: Math.max(1, parseInt(officesCount, 10) || 1),
+      agentsCount: agentsCount ? Number(agentsCount) : null,
+      tier,
+      businessModel,
+      isStartup: Boolean(isStartup),
+      hasIcefDiscount: Boolean(hasIcefDiscount),
+      amountPaidGbp: amountGbp,
+      amountMinor,
+      currency: 'GBP',
+      billingCycle: 'yearly',
+      status: 'pending'
+    });
+
+    // Only create/update a pending Subscription record if the user has no active subscription yet,
+    // so cancelling an upgrade checkout does not revoke their existing active membership.
+    if (!existingSub) {
+      const pendingSub = await Subscription.create({
+        userId,
+        planName,
+        category,
+        educatorType,
+        pricingModel,
+        officesCount: Math.max(1, parseInt(officesCount, 10) || 1),
+        agentsCount: agentsCount ? Number(agentsCount) : null,
+        tier,
+        businessModel,
+        isStartup: Boolean(isStartup),
+        hasIcefDiscount: Boolean(hasIcefDiscount),
+        amountPaidGbp: amountGbp,
+        amountMinor,
+        currency: 'GBP',
+        billingCycle: 'yearly',
+        paymentProvider: 'revolut',
+        provider: 'revolut',
+        revolutCustomerId: revolutCustomer.id,
+        revolutPlanId,
+        revolutPlanVariationId,
+        revolutSubscriptionId: revolutSub.id,
+        revolutSetupOrderId: setupOrderId,
+        revolutOrderId: setupOrderId,
+        providerCustomerId: revolutCustomer.id,
+        providerSubscriptionId: revolutSub.id,
+        providerPaymentId: setupOrderId,
+        status: 'pending',
+        cancelAtPeriodEnd: false
+      });
+
+      await User.findByIdAndUpdate(userId, { subscription: pendingSub._id });
+    } else if (existingSub.status !== 'active') {
+      existingSub.planName = planName;
+      existingSub.category = category;
+      existingSub.educatorType = educatorType;
+      existingSub.pricingModel = pricingModel;
+      existingSub.officesCount = Math.max(1, parseInt(officesCount, 10) || 1);
+      existingSub.agentsCount = agentsCount ? Number(agentsCount) : null;
+      existingSub.tier = tier;
+      existingSub.businessModel = businessModel;
+      existingSub.isStartup = Boolean(isStartup);
+      existingSub.hasIcefDiscount = Boolean(hasIcefDiscount);
+      existingSub.amountPaidGbp = amountGbp;
+      existingSub.amountMinor = amountMinor;
+      existingSub.currency = 'GBP';
+      existingSub.paymentProvider = 'revolut';
+      existingSub.provider = 'revolut';
+      existingSub.revolutCustomerId = revolutCustomer.id;
+      existingSub.revolutPlanId = revolutPlanId;
+      existingSub.revolutPlanVariationId = revolutPlanVariationId;
+      existingSub.revolutSubscriptionId = revolutSub.id;
+      existingSub.revolutSetupOrderId = setupOrderId;
+      existingSub.revolutOrderId = setupOrderId;
+      existingSub.status = 'pending';
+      existingSub.updatedAt = new Date();
+      await existingSub.save();
+    }
+
+    return res.json({
+      success: true,
+      provider: 'revolut',
+      checkoutUrl,
+      url: checkoutUrl,
+      orderId: setupOrderId,
+      revolutOrderId: setupOrderId,
+      revolutSubscriptionId: revolutSub.id,
+      subscriptionId: revolutSub.id
+    });
+  } catch (error) {
+    console.error('Revolut checkout error:', error);
+    return res.status(500).json({
+      error: error.message || 'Failed to create Revolut checkout session.'
+    });
+  }
+};
+
+/**
+ * Verify Revolut Payment / Subscription state on backend before activating membership.
+ * POST /api/subscription/revolut/verify-payment
+ */
+export const verifyRevolutPayment = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    let { orderId, subscriptionId } = req.body || {};
+
+    if (!revolutService.isConfigured()) {
+      return res.status(503).json({
+        verified: false,
+        error: 'Revolut credentials are not configured on the server.'
+      });
+    }
+
+    // Locate matching transaction or user's latest pending Revolut transaction
+    let txRecord = null;
+    if (orderId) {
+      txRecord = await PaymentTransaction.findOne({ userId, revolutOrderId: orderId });
+    }
+    if (!txRecord && subscriptionId) {
+      txRecord = await PaymentTransaction.findOne({
+        userId,
+        revolutSubscriptionId: subscriptionId
+      }).sort({ createdAt: -1 });
+    }
+    if (!txRecord) {
+      txRecord = await PaymentTransaction.findOne({
+        userId,
+        provider: 'revolut'
+      }).sort({ createdAt: -1 });
+    }
+
+    const existingSub = await Subscription.findOne({ userId });
+
+    orderId =
+      orderId ||
+      txRecord?.revolutOrderId ||
+      existingSub?.revolutOrderId ||
+      existingSub?.revolutSetupOrderId;
+    subscriptionId =
+      subscriptionId ||
+      txRecord?.revolutSubscriptionId ||
+      existingSub?.revolutSubscriptionId;
+
+    if (!orderId && !subscriptionId) {
+      return res.status(404).json({
+        verified: false,
+        status: 'none',
+        message: 'No pending Revolut order or subscription found to verify.'
+      });
+    }
+
+    let orderData = null;
+    if (orderId) {
+      orderData = await revolutService.getOrder(orderId);
+      if (!subscriptionId && orderData?.subscription_data?.subscription_id) {
+        subscriptionId = orderData.subscription_data.subscription_id;
+      }
+    }
+
+    let subscriptionData = null;
+    if (subscriptionId) {
+      subscriptionData = await revolutService.getSubscription(subscriptionId);
+    }
+
+    const orderState = String(orderData?.state || '').toLowerCase();
+    const subState = String(subscriptionData?.state || '').toLowerCase();
+
+    const isPaid =
+      ['completed', 'authorised'].includes(orderState) || subState === 'active';
+
+    if (isPaid) {
+      const activatedSub = await activateVerifiedRevolutMembership({
+        userId,
+        txRecord,
+        orderId,
+        subscriptionId,
+        orderData,
+        subscriptionData
+      });
+
+      return res.json({
+        success: true,
+        verified: true,
+        status: activatedSub.status,
+        orderState: orderData?.state || null,
+        subscription: activatedSub,
+        message: 'Revolut payment verified and membership activated.'
+      });
+    }
+
+    if (['failed', 'cancelled', 'canceled', 'declined'].includes(orderState) || subState === 'cancelled') {
+      if (txRecord && txRecord.status === 'pending') {
+        txRecord.status = orderState === 'cancelled' || orderState === 'canceled' ? 'cancelled' : 'failed';
+        txRecord.failureReason = `Order state: ${orderData?.state || subscriptionData?.state}`;
+        txRecord.updatedAt = new Date();
+        await txRecord.save();
+      }
+
+      return res.json({
+        success: false,
+        verified: false,
+        status: 'failed',
+        orderState: orderData?.state || null,
+        subscription: existingSub || null,
+        message: 'Payment was not completed or was cancelled.'
+      });
+    }
+
+    return res.json({
+      success: false,
+      verified: false,
+      status: 'pending',
+      orderState: orderData?.state || 'pending',
+      subscription: existingSub || null,
+      message: 'Payment is still awaiting confirmation from Revolut.'
+    });
+  } catch (error) {
+    console.error('Revolut payment verification error:', error);
+    return res.status(500).json({
+      verified: false,
+      error: error.message || 'Failed to verify Revolut payment.'
+    });
+  }
+};
+
+/**
+ * Cancel an active or pending Revolut subscription
+ * POST /api/subscription/revolut/cancel-subscription
+ */
+export const cancelRevolutSubscription = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const subscription = await Subscription.findOne({ userId });
+    if (!subscription) {
+      return res.status(404).json({ error: 'No subscription found for this account.' });
+    }
+
+    const revolutSubId =
+      req.body?.subscriptionId ||
+      subscription.revolutSubscriptionId ||
+      subscription.providerSubscriptionId;
+
+    if (
+      revolutSubId &&
+      revolutService.isConfigured() &&
+      !['cancelled', 'canceled', 'finished'].includes(String(subscription.status).toLowerCase())
+    ) {
+      try {
+        await revolutService.cancelSubscription(revolutSubId);
+      } catch (err) {
+        // If Revolut already marks it cancelled/finished, allow local sync to continue
+        if (err.status !== 409 && err.status !== 404) {
+          throw err;
+        }
+      }
+    }
+
+    subscription.status = 'cancelled';
+    subscription.cancelAtPeriodEnd = true;
+    subscription.canceledAt = new Date();
+    subscription.updatedAt = new Date();
+    await subscription.save();
+
+    await User.findByIdAndUpdate(userId, {
+      hasActiveSubscription: false
+    });
+
+    return res.json({
+      message: 'Revolut subscription cancelled successfully. No future billing cycles will be charged.',
+      subscription
+    });
+  } catch (error) {
+    console.error('Error cancelling Revolut subscription:', error);
+    return res.status(500).json({
+      error: error.message || 'Failed to cancel Revolut subscription.'
+    });
+  }
+};
+
+/**
+ * Payment / Invoice History
+ * GET /api/subscription/payment-history
+ */
+export const getPaymentHistory = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const [subscription, transactions] = await Promise.all([
+      Subscription.findOne({ userId }),
+      PaymentTransaction.find({ userId }).sort({ createdAt: -1 })
+    ]);
+
+    if (transactions.length === 0 && subscription && subscription.status !== 'none') {
+      return res.json({
+        subscription,
+        transactions: [
+          {
+            _id: subscription._id,
+            provider: subscription.provider || subscription.paymentProvider || 'flywire',
+            orderId: subscription.revolutOrderId || subscription.providerPaymentId,
+            revolutOrderId: subscription.revolutOrderId,
+            revolutSubscriptionId: subscription.revolutSubscriptionId,
+            stripeSubscriptionId: subscription.stripeSubscriptionId,
+            planName: subscription.planName,
+            category: subscription.category,
+            officesCount: subscription.officesCount,
+            billingCycle: subscription.billingCycle,
+            amountPaidGbp: subscription.amountPaidGbp,
+            amountMinor: subscription.amountMinor || subscription.amountPaidGbp * 100,
+            currency: (subscription.currency || 'GBP').toUpperCase(),
+            status: subscription.status,
+            createdAt: subscription.createdAt
+          }
+        ]
+      });
+    }
+
+    return res.json({
+      subscription: subscription || null,
+      transactions
+    });
+  } catch (error) {
+    console.error('Error fetching payment history:', error);
+    return res.status(500).json({ error: 'Failed to fetch payment history.' });
+  }
+};
+
+/**
+ * Revolut Webhook Handler
+ * POST /api/subscription/revolut/webhook
+ */
+export const revolutWebhookHandler = async (req, res) => {
+  const signature = req.headers['revolut-signature'];
+  const timestamp = req.headers['revolut-request-timestamp'];
+  const rawBody =
+    req.rawBody ||
+    (Buffer.isBuffer(req.body) ? req.body.toString('utf8') : JSON.stringify(req.body || {}));
+
+  const isVerified = revolutService.verifyWebhookSignature(rawBody, signature, timestamp);
+  if (!isVerified) {
+    return res.status(401).send('Revolut webhook signature verification failed.');
+  }
+
+  try {
+    const event = Buffer.isBuffer(req.body)
+      ? JSON.parse(req.body.toString('utf8'))
+      : req.body || {};
+
+    const eventType = String(event.event || '').toUpperCase();
+    const orderId = event.order_id || event.data?.id || null;
+    const subscriptionId =
+      event.subscription_id || event.data?.subscription_id || null;
+
+    switch (eventType) {
+      case 'ORDER_COMPLETED':
+      case 'ORDER_AUTHORISED': {
+        if (!orderId) break;
+
+        // Re-fetch authoritative order state from Revolut
+        const orderData = revolutService.isConfigured()
+          ? await revolutService.getOrder(orderId)
+          : { id: orderId, state: 'completed' };
+
+        const resolvedSubId =
+          subscriptionId || orderData?.subscription_data?.subscription_id || null;
+
+        let txRecord = await PaymentTransaction.findOne({ revolutOrderId: orderId });
+        let sub =
+          (resolvedSubId
+            ? await Subscription.findOne({ revolutSubscriptionId: resolvedSubId })
+            : null) ||
+          (await Subscription.findOne({
+            $or: [{ revolutSetupOrderId: orderId }, { revolutOrderId: orderId }]
+          }));
+
+        // Recurring renewal cycle: create a new transaction log linked to parent subscription
+        if (!txRecord && sub) {
+          const orderMinor =
+            typeof orderData?.amount === 'number'
+              ? orderData.amount
+              : typeof orderData?.order_amount?.value === 'number'
+                ? orderData.order_amount.value
+                : sub.amountMinor || sub.amountPaidGbp * 100;
+
+          txRecord = await PaymentTransaction.create({
+            userId: sub.userId,
+            subscriptionId: sub._id,
+            provider: 'revolut',
+            revolutOrderId: orderId,
+            orderId,
+            revolutSubscriptionId: resolvedSubId || sub.revolutSubscriptionId,
+            revolutCustomerId: sub.revolutCustomerId,
+            planName: sub.planName,
+            category: sub.category,
+            educatorType: sub.educatorType,
+            pricingModel: sub.pricingModel,
+            officesCount: sub.officesCount,
+            agentsCount: sub.agentsCount,
+            tier: sub.tier,
+            businessModel: sub.businessModel,
+            isStartup: sub.isStartup,
+            hasIcefDiscount: sub.hasIcefDiscount,
+            amountPaidGbp: Math.round(orderMinor / 100),
+            amountMinor: orderMinor,
+            currency: (orderData?.currency || sub.currency || 'GBP').toUpperCase(),
+            billingCycle: sub.billingCycle || 'yearly',
+            status: 'pending',
+            rawEvent: event
+          });
+        }
+
+        const targetUserId = txRecord?.userId || sub?.userId;
+        if (targetUserId) {
+          let subscriptionData = null;
+          if (resolvedSubId && revolutService.isConfigured()) {
+            subscriptionData = await revolutService.getSubscription(resolvedSubId).catch(() => null);
+          }
+
+          await activateVerifiedRevolutMembership({
+            userId: targetUserId,
+            txRecord,
+            orderId,
+            subscriptionId: resolvedSubId,
+            orderData,
+            subscriptionData
+          });
+        }
+        break;
+      }
+
+      case 'ORDER_PAYMENT_FAILED':
+      case 'ORDER_PAYMENT_DECLINED':
+      case 'ORDER_CANCELLED': {
+        if (!orderId) break;
+        const mappedStatus =
+          eventType === 'ORDER_CANCELLED'
+            ? 'cancelled'
+            : eventType === 'ORDER_PAYMENT_DECLINED'
+              ? 'declined'
+              : 'failed';
+
+        const txRecord = await PaymentTransaction.findOne({ revolutOrderId: orderId });
+        if (txRecord) {
+          txRecord.status = mappedStatus;
+          txRecord.failureReason = eventType;
+          txRecord.rawEvent = event;
+          txRecord.updatedAt = new Date();
+          await txRecord.save();
+        }
+        break;
+      }
+
+      case 'SUBSCRIPTION_INITIATED': {
+        if (!subscriptionId) break;
+        const sub = await Subscription.findOne({ revolutSubscriptionId: subscriptionId });
+        if (sub && revolutService.isConfigured()) {
+          const revSub = await revolutService.getSubscription(subscriptionId).catch(() => null);
+          if (String(revSub?.state || '').toLowerCase() === 'active') {
+            await activateVerifiedRevolutMembership({
+              userId: sub.userId,
+              subscriptionId,
+              subscriptionData: revSub
+            });
+          }
+        }
+        break;
+      }
+
+      case 'SUBSCRIPTION_OVERDUE': {
+        if (!subscriptionId) break;
+        const sub = await Subscription.findOneAndUpdate(
+          { revolutSubscriptionId: subscriptionId },
+          { status: 'overdue', updatedAt: new Date() },
+          { new: true }
+        );
+        if (sub) {
+          await User.findByIdAndUpdate(sub.userId, { hasActiveSubscription: false });
+        }
+        break;
+      }
+
+      case 'SUBSCRIPTION_CANCELLED':
+      case 'SUBSCRIPTION_FINISHED': {
+        if (!subscriptionId) break;
+        const nextStatus = eventType === 'SUBSCRIPTION_FINISHED' ? 'finished' : 'cancelled';
+        const sub = await Subscription.findOneAndUpdate(
+          { revolutSubscriptionId: subscriptionId },
+          {
+            status: nextStatus,
+            cancelAtPeriodEnd: true,
+            canceledAt: new Date(),
+            updatedAt: new Date()
+          },
+          { new: true }
+        );
+        if (sub) {
+          await User.findByIdAndUpdate(sub.userId, { hasActiveSubscription: false });
+        }
+        break;
+      }
+
+      default:
+        console.log(`Unhandled Revolut webhook event: ${eventType}`);
+    }
+
+    return res.json({ received: true });
+  } catch (err) {
+    console.error('Error handling Revolut webhook event:', err);
+    return res.status(500).send('Revolut webhook handler error.');
+  }
+};
+
+// ============================================================================
+// LEGACY FLYWIRE HANDLERS (retained until Revolut is fully tested)
+// ============================================================================
 
 export const createCheckoutSession = async (req, res) => {
   try {
@@ -124,6 +904,7 @@ export const createCheckoutSession = async (req, res) => {
         sub.hasIcefDiscount = hasIcefDiscount;
         sub.amountPaidGbp = amountGbp;
         sub.paymentProvider = 'mock';
+        sub.provider = 'mock';
         sub.status = 'active';
         sub.currentPeriodStart = new Date();
         sub.currentPeriodEnd = oneYearLater;
@@ -141,6 +922,7 @@ export const createCheckoutSession = async (req, res) => {
           hasIcefDiscount,
           amountPaidGbp: amountGbp,
           paymentProvider: 'mock',
+          provider: 'mock',
           status: 'active',
           currentPeriodStart: new Date(),
           currentPeriodEnd: oneYearLater,
@@ -205,6 +987,10 @@ export const cancelSubscription = async (req, res) => {
       return res.status(404).json({ error: 'No active subscription found.' });
     }
 
+    if (subscription.paymentProvider === 'revolut' || subscription.revolutSubscriptionId) {
+      return cancelRevolutSubscription(req, res);
+    }
+
     if (subscription.providerSubscriptionId) {
       await flywireService.cancelSubscription(subscription.providerSubscriptionId);
     }
@@ -231,6 +1017,12 @@ export const reactivateSubscription = async (req, res) => {
       return res.status(404).json({ error: 'No subscription found.' });
     }
 
+    if (subscription.paymentProvider === 'revolut' || subscription.revolutSubscriptionId) {
+      return res.status(400).json({
+        error: 'Cancelled Revolut subscriptions cannot be reactivated. Please start a new subscription from Pricing.'
+      });
+    }
+
     subscription.cancelAtPeriodEnd = false;
     subscription.updatedAt = new Date();
     await subscription.save();
@@ -255,7 +1047,6 @@ export const subscriptionWebhookHandler = async (req, res) => {
 
   try {
     const body = req.body || {};
-    const eventType = body.event || body.type || body.status;
     const payload = body.data || body.object || body;
     const metadata = payload.metadata || {};
 
@@ -279,6 +1070,7 @@ export const subscriptionWebhookHandler = async (req, res) => {
       sub.hasIcefDiscount = metadata.hasIcefDiscount === 'true';
       sub.amountPaidGbp = amountGbp;
       sub.paymentProvider = 'flywire';
+      sub.provider = 'flywire';
       sub.providerCustomerId = String(payload.payer?.id || payload.customer || '');
       sub.providerSubscriptionId = String(payload.id || payload.session_id || payload.subscription || '');
       sub.providerPaymentId = String(payload.payment_id || payload.transaction_id || '');

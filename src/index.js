@@ -14,6 +14,7 @@ import cdpAdminRoutes from './routes/cdpAdmin.js';
 import agentAdminRoutes from './routes/agentAdmin.js';
 import complaintRoutes from './routes/complaint.js';
 import studentRoutes from './routes/student.js';
+import studentInterviewRoutes from './routes/studentInterview.js';
 import universityRoutes from './routes/university.js';
 import officeRoutes from './routes/office.js';
 import leaveRoutes from './routes/leave.js';
@@ -87,7 +88,13 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
-app.use(express.json());
+app.use(
+  express.json({
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    }
+  })
+);
 app.use('/uploads', express.static(path.resolve('uploads')));
 
 // MongoDB connection
@@ -123,6 +130,7 @@ app.use('/api/agent-management', agentAdminRoutes);
 app.use('/api/admin/agent-management', adminAgentRoutes);
 app.use('/api/complaints', complaintRoutes);
 app.use('/api/students', studentRoutes);
+app.use('/api/student-interviews', studentInterviewRoutes);
 app.use('/api/admin/students', adminStudentRoutes);
 app.use('/api/universities', universityRoutes);
 app.use('/api/offices', officeRoutes);

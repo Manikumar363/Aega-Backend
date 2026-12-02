@@ -348,3 +348,215 @@ export const sendNewsletterEmail = async ({ email, subject, content }) => {
   return { simulated: true, to: email, subject };
 };
 
+
+export const sendStudentInterviewInvitationEmail = async ({
+  email,
+  studentName,
+  agentName,
+  interviewLink,
+  expiresAt,
+  scheduledAt,
+  timezone,
+  instructions = []
+}) => {
+  const appName = process.env.APP_NAME || 'AEGA';
+  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.world';
+  const expiryStr = expiresAt ? new Date(expiresAt).toUTCString() : '72 hours from receipt';
+  const scheduleBlock = scheduledAt
+    ? `<p style="margin: 6px 0;"><strong>Scheduled Slot:</strong> ${new Date(scheduledAt).toUTCString()} (${timezone || 'UTC'})</p>`
+    : '';
+  const instructionsHtml = Array.isArray(instructions) && instructions.length > 0
+    ? `<ul style="padding-left: 18px; color: #444; line-height: 1.6;">${instructions
+        .map((item) => `<li><strong>${item.title}:</strong> ${item.description}</li>`)
+        .join('')}</ul>`
+    : '';
+
+  const mailOptions = {
+    from: `${appName} Admissions <${fromEmail}>`,
+    to: email,
+    subject: `[${appName}] AI Pre-CAS Student Interview Invitation`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #03081D; padding: 24px; text-align: center;">
+          <h2 style="color: #F7941D; margin: 0; letter-spacing: 0.5px;">AEGA AI Student Interview</h2>
+        </div>
+        <div style="padding: 24px; background-color: #ffffff; color: #222;">
+          <p style="font-size: 16px;">Dear <strong>${studentName || 'Student'}</strong>,</p>
+          <p style="line-height: 1.6; color: #444;">
+            You have been invited${agentName ? ` by <strong>${agentName}</strong>` : ''} to complete your AEGA AI Voice Readiness Interview.
+          </p>
+          <div style="background-color: #f8fafc; border-left: 4px solid #F7941D; padding: 14px 16px; border-radius: 4px; margin: 18px 0;">
+            ${scheduleBlock}
+            <p style="margin: 6px 0;"><strong>Link Expires:</strong> ${expiryStr}</p>
+          </div>
+          ${instructionsHtml ? `<h3 style="font-size: 14px; color: #03081D; margin-top: 20px;">Interview Instructions</h3>${instructionsHtml}` : ''}
+          <div style="text-align: center; margin: 28px 0;">
+            <a href="${interviewLink}" style="background-color: #F7941D; color: #ffffff; text-decoration: none; padding: 14px 28px; border-radius: 6px; font-weight: bold; display: inline-block;">
+              Open Interview Portal
+            </a>
+          </div>
+          <p style="font-size: 12px; color: #666; word-break: break-all;">
+            If the button does not work, copy and paste this secure link into your browser:<br/>
+            <a href="${interviewLink}">${interviewLink}</a>
+          </p>
+        </div>
+        <div style="background-color: #f9fafb; padding: 12px; text-align: center; border-top: 1px solid #e5e7eb;">
+          <p style="color: #888; font-size: 12px; margin: 0;">Automated invitation from ${appName}.</p>
+        </div>
+      </div>
+    `
+  };
+
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    try {
+      return await transporter.sendMail(mailOptions);
+    } catch (err) {
+      console.warn('[INTERVIEW EMAIL ERROR] Failed to send invitation:', err.message);
+      return { simulated: false, error: err.message, to: email };
+    }
+  }
+  console.log(`[SIMULATED EMAIL] Interview invitation to ${email}: ${interviewLink}`);
+  return { simulated: true, to: email, subject: mailOptions.subject, interviewLink };
+};
+
+export const sendStudentInterviewRescheduledEmail = async ({
+  email,
+  studentName,
+  agentName,
+  interviewLink,
+  previousScheduledAt,
+  newScheduledAt,
+  timezone,
+  expiresAt,
+  reason
+}) => {
+  const appName = process.env.APP_NAME || 'AEGA';
+  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.world';
+
+  const mailOptions = {
+    from: `${appName} Admissions <${fromEmail}>`,
+    to: email,
+    subject: `[${appName}] Your AI Student Interview Has Been Rescheduled`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #03081D; padding: 24px; text-align: center;">
+          <h2 style="color: #F7941D; margin: 0;">Interview Rescheduled</h2>
+        </div>
+        <div style="padding: 24px; background-color: #ffffff; color: #222;">
+          <p style="font-size: 16px;">Dear <strong>${studentName || 'Student'}</strong>,</p>
+          <p style="line-height: 1.6; color: #444;">
+            Your AEGA AI Student Interview${agentName ? ` with <strong>${agentName}</strong>` : ''} has been rescheduled.
+          </p>
+          <div style="background-color: #f8fafc; border-left: 4px solid #F7941D; padding: 14px 16px; border-radius: 4px; margin: 18px 0;">
+            ${previousScheduledAt ? `<p style="margin: 6px 0;"><strong>Previous Time:</strong> ${new Date(previousScheduledAt).toUTCString()}</p>` : ''}
+            <p style="margin: 6px 0;"><strong>New Scheduled Time:</strong> ${new Date(newScheduledAt).toUTCString()} (${timezone || 'UTC'})</p>
+            ${expiresAt ? `<p style="margin: 6px 0;"><strong>Link Expires:</strong> ${new Date(expiresAt).toUTCString()}</p>` : ''}
+            ${reason ? `<p style="margin: 6px 0;"><strong>Note:</strong> ${reason}</p>` : ''}
+          </div>
+          <div style="text-align: center; margin: 26px 0;">
+            <a href="${interviewLink}" style="background-color: #F7941D; color: #ffffff; text-decoration: none; padding: 14px 28px; border-radius: 6px; font-weight: bold; display: inline-block;">
+              Confirm & Join Interview
+            </a>
+          </div>
+        </div>
+      </div>
+    `
+  };
+
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    try {
+      return await transporter.sendMail(mailOptions);
+    } catch (err) {
+      console.warn('[INTERVIEW EMAIL ERROR] Failed to send reschedule notice:', err.message);
+      return { simulated: false, error: err.message, to: email };
+    }
+  }
+  console.log(`[SIMULATED EMAIL] Interview rescheduled for ${email}: ${newScheduledAt}`);
+  return { simulated: true, to: email, subject: mailOptions.subject };
+};
+
+export const sendStudentInterviewCancelledEmail = async ({
+  email,
+  studentName,
+  agentName,
+  reason
+}) => {
+  const appName = process.env.APP_NAME || 'AEGA';
+  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.world';
+
+  const mailOptions = {
+    from: `${appName} Admissions <${fromEmail}>`,
+    to: email,
+    subject: `[${appName}] AI Student Interview Cancelled`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #03081D; padding: 24px; text-align: center;">
+          <h2 style="color: #E03137; margin: 0;">Interview Cancelled</h2>
+        </div>
+        <div style="padding: 24px; background-color: #ffffff; color: #222;">
+          <p style="font-size: 16px;">Dear <strong>${studentName || 'Student'}</strong>,</p>
+          <p style="line-height: 1.6; color: #444;">
+            Your scheduled AEGA AI Student Interview${agentName ? ` arranged by <strong>${agentName}</strong>` : ''} has been cancelled.
+          </p>
+          ${reason ? `<div style="background-color: #fef2f2; border-left: 4px solid #E03137; padding: 14px 16px; border-radius: 4px; margin: 18px 0;"><strong>Reason:</strong> ${reason}</div>` : ''}
+          <p style="color: #555;">Please contact your recruitment counsellor if a new invitation is required.</p>
+        </div>
+      </div>
+    `
+  };
+
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    try {
+      return await transporter.sendMail(mailOptions);
+    } catch (err) {
+      console.warn('[INTERVIEW EMAIL ERROR] Failed to send cancellation notice:', err.message);
+      return { simulated: false, error: err.message, to: email };
+    }
+  }
+  console.log(`[SIMULATED EMAIL] Interview cancelled for ${email}`);
+  return { simulated: true, to: email, subject: mailOptions.subject };
+};
+
+export const sendAgentInterviewCompletedEmail = async ({
+  email,
+  agentName,
+  studentName,
+  overallScore,
+  recommendation
+}) => {
+  const appName = process.env.APP_NAME || 'AEGA';
+  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.world';
+
+  const mailOptions = {
+    from: `${appName} Admissions <${fromEmail}>`,
+    to: email,
+    subject: `[${appName}] AI Interview Report Ready - ${studentName}`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #03081D; padding: 24px; text-align: center;">
+          <h2 style="color: #F7941D; margin: 0;">Student AI Interview Completed</h2>
+        </div>
+        <div style="padding: 24px; background-color: #ffffff; color: #222;">
+          <p>Hi <strong>${agentName || 'Agent'}</strong>,</p>
+          <p><strong>${studentName}</strong> has completed their AI Student Interview.</p>
+          <div style="background-color: #f8fafc; border-left: 4px solid #22C55E; padding: 14px 16px; border-radius: 4px; margin: 18px 0;">
+            ${typeof overallScore === 'number' ? `<p style="margin: 6px 0;"><strong>Overall Score:</strong> ${overallScore}/100</p>` : ''}
+            ${recommendation ? `<p style="margin: 6px 0;"><strong>Recommendation:</strong> ${recommendation}</p>` : ''}
+          </div>
+          <p>Sign in to Student Management in the AEGA dashboard to review the full transcript and structured evaluation report.</p>
+        </div>
+      </div>
+    `
+  };
+
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+    try {
+      return await transporter.sendMail(mailOptions);
+    } catch (err) {
+      console.warn('[INTERVIEW EMAIL ERROR] Failed to notify agent:', err.message);
+      return { simulated: false, error: err.message, to: email };
+    }
+  }
+  console.log(`[SIMULATED EMAIL] Agent notification to ${email} for ${studentName}`);
+  return { simulated: true, to: email, subject: mailOptions.subject };
+};
