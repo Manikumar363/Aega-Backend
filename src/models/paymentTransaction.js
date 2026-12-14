@@ -12,6 +12,7 @@ const paymentTransactionSchema = new mongoose.Schema({
   revolutOrderId: { type: String, default: null, index: true },
   revolutSubscriptionId: { type: String, default: null, index: true },
   revolutCustomerId: { type: String, default: null },
+  externalReference: { type: String, default: null, index: true },
   stripeSubscriptionId: { type: String, default: null },
   orderId: { type: String, default: null },
 

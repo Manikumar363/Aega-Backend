@@ -71,27 +71,108 @@ export const calculateYearlyFeeGbp = ({
   return baseAmount;
 };
 
-/**
- * Resolve frontend redirect URL safely.
- */
-function resolveFrontendReturnUrl(candidateUrl, fallbackPath) {
-  const frontendDomain = (process.env.FRONTEND_URL || 'http://localhost:4000').replace(/\/$/, '');
-  if (!candidateUrl || typeof candidateUrl !== 'string') {
-    return `${frontendDomain}${fallbackPath}`;
-  }
-  try {
-    const parsed = new URL(candidateUrl);
-    if (['http:', 'https:'].includes(parsed.protocol)) {
-      return parsed.toString();
-    }
-  } catch {
-    // ignore malformed URL
-  }
-  return `${frontendDomain}${fallbackPath}`;
+const LOCAL_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
+
+function buildPaymentSummary(sub, txRecord = null, orderData = null) {
+  const amountPaidGbp = sub?.amountPaidGbp ?? txRecord?.amountPaidGbp ?? 0;
+  const amountMinor = sub?.amountMinor ?? txRecord?.amountMinor ?? amountPaidGbp * 100;
+  const currency = (
+    sub?.currency ||
+    txRecord?.currency ||
+    orderData?.currency ||
+    orderData?.order_amount?.currency ||
+    'GBP'
+  ).toUpperCase();
+
+  return {
+    membershipName: sub?.planName || txRecord?.planName || 'Elements',
+    category: sub?.category || txRecord?.category || 'agent',
+    educatorType: sub?.educatorType ?? txRecord?.educatorType ?? null,
+    officesCount: sub?.officesCount ?? txRecord?.officesCount ?? 1,
+    amountPaidGbp,
+    amountMinor,
+    currency,
+    billingCycle: sub?.billingCycle || txRecord?.billingCycle || 'yearly',
+    paymentReference:
+      txRecord?.revolutOrderId ||
+      sub?.revolutOrderId ||
+      sub?.revolutSetupOrderId ||
+      txRecord?.orderId ||
+      null,
+    subscriptionReference:
+      sub?.revolutSubscriptionId || txRecord?.revolutSubscriptionId || null,
+    externalReference:
+      txRecord?.externalReference || sub?.revolutExternalReference || null,
+    paymentStatus:
+      txRecord?.status ||
+      (sub?.status === 'active' ? 'completed' : sub?.status || 'pending'),
+    subscriptionStatus: sub?.status || 'none',
+    nextBillingDate: sub?.nextBillingDate || sub?.currentPeriodEnd || null,
+    currentPeriodStart: sub?.currentPeriodStart || null,
+    currentPeriodEnd: sub?.currentPeriodEnd || null,
+    paidAt: txRecord?.paidAt || null,
+    paymentMethodType: txRecord?.paymentMethodType || null,
+    provider: sub?.provider || sub?.paymentProvider || txRecord?.provider || 'revolut'
+  };
 }
 
 /**
- * Shared membership activation helper.
+ * Resolve the official Revolut `setup_order_redirect_url` using configured `FRONTEND_URL`
+ * (or `REVOLUT_REDIRECT_BASE_URL` when tunneling local dev).
+ * Revolut rejects `localhost` / loopback hosts in `setup_order_redirect_url`, so we omit
+ * the parameter only when all configured hosts are local loopback (unless explicitly forced).
+ */
+function resolveRevolutRedirectTarget({ externalReference, planName, clientSuccessUrl }) {
+  const confirmationPath = `/pricing/confirmation?provider=revolut&plan=${encodeURIComponent(
+    planName
+  )}&ref=${encodeURIComponent(externalReference)}`;
+
+  const redirectOverride = (process.env.REVOLUT_REDIRECT_BASE_URL || '').trim().replace(/\/$/, '');
+  const frontendEnv = (process.env.FRONTEND_URL || '').trim().replace(/\/$/, '');
+
+  const candidates = [redirectOverride, frontendEnv];
+  if (clientSuccessUrl && typeof clientSuccessUrl === 'string') {
+    try {
+      const parsedClient = new URL(clientSuccessUrl);
+      if (['http:', 'https:'].includes(parsedClient.protocol)) {
+        candidates.push(parsedClient.origin);
+      }
+    } catch {
+      // ignore malformed client URL
+    }
+  }
+
+  for (const baseCandidate of candidates) {
+    if (!baseCandidate) continue;
+    try {
+      const parsed = new URL(baseCandidate);
+      if (!['http:', 'https:'].includes(parsed.protocol)) continue;
+      const isLoopback = LOCAL_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+      if (!isLoopback || process.env.ALLOW_LOCALHOST_REVOLUT_REDIRECT === 'true') {
+        return {
+          setupOrderRedirectUrl: `${parsed.origin}${confirmationPath}`,
+          confirmationPath,
+          redirectUrlOmittedForLocalhost: false
+        };
+      }
+    } catch {
+      // ignore malformed base URL
+    }
+  }
+
+  console.warn(
+    'FRONTEND_URL is set to a local loopback host; omitting Revolut setup_order_redirect_url to avoid host validation rejection. Set FRONTEND_URL or REVOLUT_REDIRECT_BASE_URL to a public URL to enable automatic redirect back.'
+  );
+
+  return {
+    setupOrderRedirectUrl: null,
+    confirmationPath,
+    redirectUrlOmittedForLocalhost: true
+  };
+}
+
+/**
+ * Shared idempotent membership activation helper.
  * Must ONLY be called after server-side Revolut API verification or verified webhook confirmation.
  */
 async function activateVerifiedRevolutMembership({
@@ -107,6 +188,27 @@ async function activateVerifiedRevolutMembership({
     throw new Error('Cannot activate membership without a userId.');
   }
 
+  const resolvedOrderId = orderId || orderData?.id || txRecord?.revolutOrderId || null;
+  let effectiveTx = txRecord;
+  if (!effectiveTx && resolvedOrderId) {
+    effectiveTx = await PaymentTransaction.findOne({ revolutOrderId: resolvedOrderId });
+  }
+
+  const existingSub = await Subscription.findOne({ userId: resolvedUserId });
+
+  // Idempotency guard: prevent duplicate membership activation when webhook & redirect verify race
+  if (
+    effectiveTx?.status === 'completed' &&
+    existingSub?.status === 'active' &&
+    (!resolvedOrderId || existingSub.revolutOrderId === resolvedOrderId)
+  ) {
+    await User.findByIdAndUpdate(resolvedUserId, {
+      hasActiveSubscription: true,
+      subscription: existingSub._id
+    });
+    return { subscription: existingSub, transaction: effectiveTx, alreadyActivated: true };
+  }
+
   const now = new Date();
   const oneYearLater = new Date(now);
   oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
@@ -120,31 +222,28 @@ async function activateVerifiedRevolutMembership({
     safeIsoDate(subscriptionData?.next_billing_date) ||
     oneYearLater;
 
-  let sub = await Subscription.findOne({ userId: resolvedUserId });
-  if (!sub) {
-    sub = new Subscription({ userId: resolvedUserId });
-  }
+  const sub = existingSub || new Subscription({ userId: resolvedUserId });
 
-  const planName = txRecord?.planName || sub.planName || 'Elements';
-  const category = txRecord?.category || sub.category || 'agent';
-  const educatorType = txRecord?.educatorType ?? sub.educatorType ?? null;
-  const pricingModel = txRecord?.pricingModel || sub.pricingModel || 'overview';
-  const officesCount = txRecord?.officesCount || sub.officesCount || 1;
-  const agentsCount = txRecord?.agentsCount ?? sub.agentsCount ?? null;
-  const tier = txRecord?.tier ?? sub.tier ?? null;
-  const businessModel = txRecord?.businessModel ?? sub.businessModel ?? null;
-  const isStartup = txRecord?.isStartup ?? sub.isStartup ?? false;
-  const hasIcefDiscount = txRecord?.hasIcefDiscount ?? sub.hasIcefDiscount ?? false;
+  const planName = effectiveTx?.planName || sub.planName || 'Elements';
+  const category = effectiveTx?.category || sub.category || 'agent';
+  const educatorType = effectiveTx?.educatorType ?? sub.educatorType ?? null;
+  const pricingModel = effectiveTx?.pricingModel || sub.pricingModel || 'overview';
+  const officesCount = effectiveTx?.officesCount || sub.officesCount || 1;
+  const agentsCount = effectiveTx?.agentsCount ?? sub.agentsCount ?? null;
+  const tier = effectiveTx?.tier ?? sub.tier ?? null;
+  const businessModel = effectiveTx?.businessModel ?? sub.businessModel ?? null;
+  const isStartup = effectiveTx?.isStartup ?? sub.isStartup ?? false;
+  const hasIcefDiscount = effectiveTx?.hasIcefDiscount ?? sub.hasIcefDiscount ?? false;
 
   const orderAmountMinor =
     typeof orderData?.amount === 'number'
       ? orderData.amount
       : typeof orderData?.order_amount?.value === 'number'
         ? orderData.order_amount.value
-        : txRecord?.amountMinor || 0;
+        : effectiveTx?.amountMinor || 0;
 
   const amountPaidGbp =
-    txRecord?.amountPaidGbp ||
+    effectiveTx?.amountPaidGbp ||
     (orderAmountMinor > 0 ? Math.round(orderAmountMinor / 100) : sub.amountPaidGbp || 0);
 
   sub.planName = planName;
@@ -159,7 +258,7 @@ async function activateVerifiedRevolutMembership({
   sub.hasIcefDiscount = hasIcefDiscount;
   sub.amountPaidGbp = amountPaidGbp;
   sub.amountMinor = orderAmountMinor || amountPaidGbp * 100;
-  sub.currency = (orderData?.currency || orderData?.order_amount?.currency || txRecord?.currency || 'GBP').toUpperCase();
+  sub.currency = (orderData?.currency || orderData?.order_amount?.currency || effectiveTx?.currency || 'GBP').toUpperCase();
   sub.billingCycle = 'yearly';
 
   sub.paymentProvider = 'revolut';
@@ -167,17 +266,19 @@ async function activateVerifiedRevolutMembership({
   sub.revolutCustomerId =
     subscriptionData?.customer_id ||
     orderData?.customer?.id ||
-    txRecord?.revolutCustomerId ||
+    effectiveTx?.revolutCustomerId ||
     sub.revolutCustomerId;
   sub.revolutSubscriptionId =
     subscriptionId ||
     subscriptionData?.id ||
     orderData?.subscription_data?.subscription_id ||
-    txRecord?.revolutSubscriptionId ||
+    effectiveTx?.revolutSubscriptionId ||
     sub.revolutSubscriptionId;
-  sub.revolutOrderId = orderId || orderData?.id || txRecord?.revolutOrderId || sub.revolutOrderId;
+  sub.revolutOrderId = resolvedOrderId || sub.revolutOrderId;
   sub.revolutSetupOrderId =
     subscriptionData?.setup_order_id || sub.revolutSetupOrderId || sub.revolutOrderId;
+  sub.revolutExternalReference =
+    effectiveTx?.externalReference || sub.revolutExternalReference || null;
 
   sub.providerCustomerId = sub.revolutCustomerId || sub.providerCustomerId;
   sub.providerSubscriptionId = sub.revolutSubscriptionId || sub.providerSubscriptionId;
@@ -193,16 +294,16 @@ async function activateVerifiedRevolutMembership({
 
   await sub.save();
 
-  if (txRecord) {
-    txRecord.subscriptionId = sub._id;
-    txRecord.status = 'completed';
-    txRecord.paidAt = txRecord.paidAt || safeIsoDate(orderData?.completed_at) || now;
-    txRecord.paymentMethodType =
-      orderData?.payments?.[0]?.payment_method?.type || txRecord.paymentMethodType || 'card';
-    txRecord.revolutOrderId = sub.revolutOrderId;
-    txRecord.revolutSubscriptionId = sub.revolutSubscriptionId;
-    txRecord.updatedAt = now;
-    await txRecord.save();
+  if (effectiveTx) {
+    effectiveTx.subscriptionId = sub._id;
+    effectiveTx.status = 'completed';
+    effectiveTx.paidAt = effectiveTx.paidAt || safeIsoDate(orderData?.completed_at) || now;
+    effectiveTx.paymentMethodType =
+      orderData?.payments?.[0]?.payment_method?.type || effectiveTx.paymentMethodType || 'card';
+    effectiveTx.revolutOrderId = sub.revolutOrderId;
+    effectiveTx.revolutSubscriptionId = sub.revolutSubscriptionId;
+    effectiveTx.updatedAt = now;
+    await effectiveTx.save();
   }
 
   await User.findByIdAndUpdate(resolvedUserId, {
@@ -210,7 +311,7 @@ async function activateVerifiedRevolutMembership({
     subscription: sub._id
   });
 
-  return sub;
+  return { subscription: sub, transaction: effectiveTx, alreadyActivated: false };
 }
 
 /**
@@ -270,12 +371,119 @@ export const createRevolutCheckoutSession = async (req, res) => {
     }
 
     const amountMinor = amountGbp * 100; // GBP in pence
-    const setupOrderRedirectUrl = resolveFrontendReturnUrl(
-      clientSuccessUrl,
-      `/pricing?success=true&provider=revolut&plan=${encodeURIComponent(planName)}`
-    );
-
+    const normalizedOffices = Math.max(1, parseInt(officesCount, 10) || 1);
+    const normalizedEducatorType = category === 'educator' ? educatorType : null;
     const existingSub = await Subscription.findOne({ userId });
+
+    // Prevent duplicate active subscription creation for the exact same active plan
+    const isSameActivePlan =
+      existingSub?.status === 'active' &&
+      existingSub.planName === planName &&
+      existingSub.category === category &&
+      (existingSub.amountMinor || existingSub.amountPaidGbp * 100) === amountMinor &&
+      (!existingSub.currentPeriodEnd || existingSub.currentPeriodEnd > new Date());
+
+    if (isSameActivePlan) {
+      return res.status(409).json({
+        error: `You already have an active ${planName} membership for this plan.`,
+        alreadyActive: true,
+        subscription: existingSub,
+        confirmationUrl: `/pricing/confirmation?provider=revolut&plan=${encodeURIComponent(planName)}`
+      });
+    }
+
+    // Reuse an in-flight pending Revolut checkout for the same plan/amount to avoid duplicate subscriptions on retries/double-clicks
+    const thirtyMinsAgo = new Date(Date.now() - 30 * 60 * 1000);
+    const recentPendingTx = await PaymentTransaction.findOne({
+      userId,
+      provider: 'revolut',
+      status: 'pending',
+      planName,
+      category,
+      amountMinor,
+      officesCount: normalizedOffices,
+      isStartup: Boolean(isStartup),
+      hasIcefDiscount: Boolean(hasIcefDiscount),
+      createdAt: { $gte: thirtyMinsAgo }
+    }).sort({ createdAt: -1 });
+
+    if (recentPendingTx?.revolutOrderId) {
+      try {
+        const pendingOrder = await revolutService.getOrder(recentPendingTx.revolutOrderId);
+        const pendingOrderState = String(pendingOrder?.state || '').toLowerCase();
+
+        if (['completed', 'authorised'].includes(pendingOrderState)) {
+          const revSub = recentPendingTx.revolutSubscriptionId
+            ? await revolutService.getSubscription(recentPendingTx.revolutSubscriptionId).catch(() => null)
+            : null;
+          const activated = await activateVerifiedRevolutMembership({
+            userId,
+            txRecord: recentPendingTx,
+            orderId: recentPendingTx.revolutOrderId,
+            subscriptionId: recentPendingTx.revolutSubscriptionId,
+            orderData: pendingOrder,
+            subscriptionData: revSub
+          });
+          const reusedConfirmationUrl = `/pricing/confirmation?provider=revolut&plan=${encodeURIComponent(
+            planName
+          )}${
+            recentPendingTx.externalReference
+              ? `&ref=${encodeURIComponent(recentPendingTx.externalReference)}`
+              : ''
+          }&orderId=${encodeURIComponent(recentPendingTx.revolutOrderId)}`;
+
+          return res.json({
+            success: true,
+            alreadyPaid: true,
+            provider: 'revolut',
+            orderId: recentPendingTx.revolutOrderId,
+            revolutOrderId: recentPendingTx.revolutOrderId,
+            revolutSubscriptionId: recentPendingTx.revolutSubscriptionId,
+            externalReference: recentPendingTx.externalReference || null,
+            confirmationUrl: reusedConfirmationUrl,
+            subscription: activated.subscription,
+            paymentSummary: buildPaymentSummary(activated.subscription, activated.transaction, pendingOrder)
+          });
+        }
+
+        if (pendingOrderState === 'pending' && pendingOrder?.checkout_url) {
+          const reusedConfirmationUrl = `/pricing/confirmation?provider=revolut&plan=${encodeURIComponent(
+            planName
+          )}${
+            recentPendingTx.externalReference
+              ? `&ref=${encodeURIComponent(recentPendingTx.externalReference)}`
+              : ''
+          }&orderId=${encodeURIComponent(recentPendingTx.revolutOrderId)}`;
+
+          return res.json({
+            success: true,
+            reusedPendingCheckout: true,
+            provider: 'revolut',
+            checkoutUrl: pendingOrder.checkout_url,
+            url: pendingOrder.checkout_url,
+            orderId: recentPendingTx.revolutOrderId,
+            revolutOrderId: recentPendingTx.revolutOrderId,
+            revolutSubscriptionId: recentPendingTx.revolutSubscriptionId,
+            subscriptionId: recentPendingTx.revolutSubscriptionId,
+            externalReference: recentPendingTx.externalReference || null,
+            confirmationUrl: reusedConfirmationUrl
+          });
+        }
+      } catch {
+        // Fall through to create a fresh Revolut checkout session if pending order lookup fails
+      }
+    }
+
+    const externalReference = `aega_${userId}_${planName}_${crypto.randomUUID().slice(0, 12)}`;
+    const {
+      setupOrderRedirectUrl,
+      confirmationPath,
+      redirectUrlOmittedForLocalhost
+    } = resolveRevolutRedirectTarget({
+      externalReference,
+      planName,
+      clientSuccessUrl
+    });
 
     // 1. Create or reuse Revolut Customer
     const revolutCustomer = await revolutService.getOrCreateCustomer({
@@ -295,7 +503,6 @@ export const createRevolutCheckoutSession = async (req, res) => {
 
     // 3. Create Revolut Subscription (starts in pending & creates setup_order_id)
     const idempotencyKey = crypto.randomUUID();
-    const externalReference = `aega_${userId}_${planName}_${Date.now()}`;
 
     const revolutSub = await revolutService.createSubscription({
       planVariationId: revolutPlanVariationId,
@@ -327,11 +534,12 @@ export const createRevolutCheckoutSession = async (req, res) => {
       orderId: setupOrderId,
       revolutSubscriptionId: revolutSub.id,
       revolutCustomerId: revolutCustomer.id,
+      externalReference,
       planName,
       category,
-      educatorType,
+      educatorType: normalizedEducatorType,
       pricingModel,
-      officesCount: Math.max(1, parseInt(officesCount, 10) || 1),
+      officesCount: normalizedOffices,
       agentsCount: agentsCount ? Number(agentsCount) : null,
       tier,
       businessModel,
@@ -351,9 +559,9 @@ export const createRevolutCheckoutSession = async (req, res) => {
         userId,
         planName,
         category,
-        educatorType,
+        educatorType: normalizedEducatorType,
         pricingModel,
-        officesCount: Math.max(1, parseInt(officesCount, 10) || 1),
+        officesCount: normalizedOffices,
         agentsCount: agentsCount ? Number(agentsCount) : null,
         tier,
         businessModel,
@@ -371,6 +579,7 @@ export const createRevolutCheckoutSession = async (req, res) => {
         revolutSubscriptionId: revolutSub.id,
         revolutSetupOrderId: setupOrderId,
         revolutOrderId: setupOrderId,
+        revolutExternalReference: externalReference,
         providerCustomerId: revolutCustomer.id,
         providerSubscriptionId: revolutSub.id,
         providerPaymentId: setupOrderId,
@@ -382,9 +591,9 @@ export const createRevolutCheckoutSession = async (req, res) => {
     } else if (existingSub.status !== 'active') {
       existingSub.planName = planName;
       existingSub.category = category;
-      existingSub.educatorType = educatorType;
+      existingSub.educatorType = normalizedEducatorType;
       existingSub.pricingModel = pricingModel;
-      existingSub.officesCount = Math.max(1, parseInt(officesCount, 10) || 1);
+      existingSub.officesCount = normalizedOffices;
       existingSub.agentsCount = agentsCount ? Number(agentsCount) : null;
       existingSub.tier = tier;
       existingSub.businessModel = businessModel;
@@ -401,6 +610,7 @@ export const createRevolutCheckoutSession = async (req, res) => {
       existingSub.revolutSubscriptionId = revolutSub.id;
       existingSub.revolutSetupOrderId = setupOrderId;
       existingSub.revolutOrderId = setupOrderId;
+      existingSub.revolutExternalReference = externalReference;
       existingSub.status = 'pending';
       existingSub.updatedAt = new Date();
       await existingSub.save();
@@ -414,11 +624,15 @@ export const createRevolutCheckoutSession = async (req, res) => {
       orderId: setupOrderId,
       revolutOrderId: setupOrderId,
       revolutSubscriptionId: revolutSub.id,
-      subscriptionId: revolutSub.id
+      subscriptionId: revolutSub.id,
+      externalReference,
+      confirmationUrl: `${confirmationPath}&orderId=${encodeURIComponent(setupOrderId)}`,
+      redirectUrlOmittedForLocalhost
     });
   } catch (error) {
     console.error('Revolut checkout error:', error);
-    return res.status(500).json({
+    const statusCode = error.status >= 400 && error.status < 500 ? error.status : 500;
+    return res.status(statusCode).json({
       error: error.message || 'Failed to create Revolut checkout session.'
     });
   }
@@ -431,7 +645,8 @@ export const createRevolutCheckoutSession = async (req, res) => {
 export const verifyRevolutPayment = async (req, res) => {
   try {
     const userId = req.user.id;
-    let { orderId, subscriptionId } = req.body || {};
+    let { orderId, subscriptionId, ref, externalReference } = req.body || {};
+    const resolvedRef = ref || externalReference || null;
 
     if (!revolutService.isConfigured()) {
       return res.status(503).json({
@@ -440,25 +655,68 @@ export const verifyRevolutPayment = async (req, res) => {
       });
     }
 
-    // Locate matching transaction or user's latest pending Revolut transaction
-    let txRecord = null;
+    const existingSub = await Subscription.findOne({ userId });
+    const hasExplicitIdentifier = Boolean(orderId || subscriptionId || resolvedRef);
+
+    // Securely associate returning user with their own transaction & subscription
+    const idClauses = [];
     if (orderId) {
-      txRecord = await PaymentTransaction.findOne({ userId, revolutOrderId: orderId });
+      idClauses.push({ revolutOrderId: orderId }, { orderId });
     }
-    if (!txRecord && subscriptionId) {
+    if (resolvedRef) {
+      idClauses.push({ externalReference: resolvedRef });
+    }
+    if (subscriptionId) {
+      idClauses.push({ revolutSubscriptionId: subscriptionId });
+    }
+
+    let txRecord = null;
+    if (hasExplicitIdentifier) {
       txRecord = await PaymentTransaction.findOne({
         userId,
-        revolutSubscriptionId: subscriptionId
+        $or: idClauses
       }).sort({ createdAt: -1 });
-    }
-    if (!txRecord) {
+
+      const subMatchesUser = Boolean(
+        existingSub &&
+          ((orderId &&
+            (existingSub.revolutOrderId === orderId ||
+              existingSub.revolutSetupOrderId === orderId)) ||
+            (resolvedRef && existingSub.revolutExternalReference === resolvedRef) ||
+            (subscriptionId && existingSub.revolutSubscriptionId === subscriptionId))
+      );
+
+      if (!txRecord && !subMatchesUser) {
+        // Ensure another user's payment reference cannot be probed or claimed
+        const ownedElsewhere =
+          (await PaymentTransaction.exists({ $or: idClauses })) ||
+          (await Subscription.exists({
+            $or: [
+              ...(orderId ? [{ revolutOrderId: orderId }, { revolutSetupOrderId: orderId }] : []),
+              ...(resolvedRef ? [{ revolutExternalReference: resolvedRef }] : []),
+              ...(subscriptionId ? [{ revolutSubscriptionId: subscriptionId }] : [])
+            ]
+          }));
+
+        if (ownedElsewhere) {
+          return res.status(403).json({
+            verified: false,
+            error: 'This payment reference does not belong to your account.'
+          });
+        }
+
+        return res.status(404).json({
+          verified: false,
+          status: 'none',
+          message: 'No matching Revolut checkout session was found for your account.'
+        });
+      }
+    } else {
       txRecord = await PaymentTransaction.findOne({
         userId,
         provider: 'revolut'
       }).sort({ createdAt: -1 });
     }
-
-    const existingSub = await Subscription.findOne({ userId });
 
     orderId =
       orderId ||
@@ -475,6 +733,26 @@ export const verifyRevolutPayment = async (req, res) => {
         verified: false,
         status: 'none',
         message: 'No pending Revolut order or subscription found to verify.'
+      });
+    }
+
+    // If webhook already finalized this payment & activated the subscription, return verified without duplicate work
+    if (
+      txRecord?.status === 'completed' &&
+      existingSub?.status === 'active' &&
+      (!orderId || existingSub.revolutOrderId === orderId)
+    ) {
+      return res.json({
+        success: true,
+        verified: true,
+        alreadyActivated: true,
+        webhookConfirmed: true,
+        status: existingSub.status,
+        orderState: 'COMPLETED',
+        subscription: existingSub,
+        transaction: txRecord,
+        paymentSummary: buildPaymentSummary(existingSub, txRecord),
+        message: 'Revolut payment already verified and membership active.'
       });
     }
 
@@ -498,28 +776,40 @@ export const verifyRevolutPayment = async (req, res) => {
       ['completed', 'authorised'].includes(orderState) || subState === 'active';
 
     if (isPaid) {
-      const activatedSub = await activateVerifiedRevolutMembership({
-        userId,
-        txRecord,
-        orderId,
-        subscriptionId,
-        orderData,
-        subscriptionData
-      });
+      const { subscription: activatedSub, transaction: finalTx, alreadyActivated } =
+        await activateVerifiedRevolutMembership({
+          userId,
+          txRecord,
+          orderId,
+          subscriptionId,
+          orderData,
+          subscriptionData
+        });
 
       return res.json({
         success: true,
         verified: true,
+        alreadyActivated,
         status: activatedSub.status,
         orderState: orderData?.state || null,
         subscription: activatedSub,
+        transaction: finalTx,
+        paymentSummary: buildPaymentSummary(activatedSub, finalTx, orderData),
         message: 'Revolut payment verified and membership activated.'
       });
     }
 
-    if (['failed', 'cancelled', 'canceled', 'declined'].includes(orderState) || subState === 'cancelled') {
+    if (
+      ['failed', 'cancelled', 'canceled', 'declined'].includes(orderState) ||
+      subState === 'cancelled'
+    ) {
       if (txRecord && txRecord.status === 'pending') {
-        txRecord.status = orderState === 'cancelled' || orderState === 'canceled' ? 'cancelled' : 'failed';
+        txRecord.status =
+          orderState === 'cancelled' || orderState === 'canceled'
+            ? 'cancelled'
+            : orderState === 'declined'
+              ? 'declined'
+              : 'failed';
         txRecord.failureReason = `Order state: ${orderData?.state || subscriptionData?.state}`;
         txRecord.updatedAt = new Date();
         await txRecord.save();
@@ -528,9 +818,11 @@ export const verifyRevolutPayment = async (req, res) => {
       return res.json({
         success: false,
         verified: false,
-        status: 'failed',
+        status: txRecord?.status || 'failed',
         orderState: orderData?.state || null,
         subscription: existingSub || null,
+        transaction: txRecord || null,
+        paymentSummary: buildPaymentSummary(existingSub, txRecord, orderData),
         message: 'Payment was not completed or was cancelled.'
       });
     }
@@ -539,8 +831,11 @@ export const verifyRevolutPayment = async (req, res) => {
       success: false,
       verified: false,
       status: 'pending',
+      webhookPending: true,
       orderState: orderData?.state || 'pending',
       subscription: existingSub || null,
+      transaction: txRecord || null,
+      paymentSummary: buildPaymentSummary(existingSub, txRecord, orderData),
       message: 'Payment is still awaiting confirmation from Revolut.'
     });
   } catch (error) {
@@ -739,6 +1034,10 @@ export const revolutWebhookHandler = async (req, res) => {
 
         const targetUserId = txRecord?.userId || sub?.userId;
         if (targetUserId) {
+          if (txRecord?.status === 'completed' && sub?.status === 'active' && sub?.revolutOrderId === orderId) {
+            break;
+          }
+
           let subscriptionData = null;
           if (resolvedSubId && revolutService.isConfigured()) {
             subscriptionData = await revolutService.getSubscription(resolvedSubId).catch(() => null);
@@ -966,12 +1265,17 @@ export const createCheckoutSession = async (req, res) => {
 export const getSubscriptionStatus = async (req, res) => {
   try {
     const userId = req.user.id;
-    const user = await User.findById(userId).populate('subscription');
-    const subscription = await Subscription.findOne({ userId });
+    const [user, subscription, latestTx] = await Promise.all([
+      User.findById(userId).populate('subscription'),
+      Subscription.findOne({ userId }),
+      PaymentTransaction.findOne({ userId }).sort({ createdAt: -1 })
+    ]);
 
     return res.json({
       hasActiveSubscription: user?.hasActiveSubscription || subscription?.status === 'active',
-      subscription: subscription || null
+      subscription: subscription || null,
+      transaction: latestTx || null,
+      paymentSummary: subscription || latestTx ? buildPaymentSummary(subscription, latestTx) : null
     });
   } catch (error) {
     console.error('Error fetching subscription status:', error);

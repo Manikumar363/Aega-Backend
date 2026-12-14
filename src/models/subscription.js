@@ -32,6 +32,7 @@ const subscriptionSchema = new mongoose.Schema({
   revolutSubscriptionId: { type: String, default: null, index: true },
   revolutSetupOrderId: { type: String, default: null },
   revolutOrderId: { type: String, default: null },
+  revolutExternalReference: { type: String, default: null, index: true },
   nextBillingDate: { type: Date, default: null },
   canceledAt: { type: Date, default: null },
 

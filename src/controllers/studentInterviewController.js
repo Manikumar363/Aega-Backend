@@ -1427,6 +1427,9 @@ export const openaiWebhookHandler = async (req, res) => {
 
     const eventId = verification.webhookId || event.id;
     const eventType = event.type || '';
+    if (event.type === 'response.done') {
+      console.log('OpenAI Usage:', event.response?.usage || event.data?.usage);
+    }
     const sessionId = event.data?.session_id || event.data?.id || null;
 
     if (sessionId) {

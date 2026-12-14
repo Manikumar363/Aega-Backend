@@ -127,6 +127,30 @@ class OpenAIInterviewService {
     return (process.env.OPENAI_WEBHOOK_SECRET || '').trim();
   }
 
+  getNoiseReductionType() {
+    const raw = (process.env.OPENAI_NOISE_REDUCTION || 'near_field').trim().toLowerCase();
+    if (raw === 'none' || raw === 'off' || raw === 'false') return null;
+    return raw === 'far_field' ? 'far_field' : 'near_field';
+  }
+
+  getVadThreshold() {
+    const parsed = Number(process.env.OPENAI_VAD_THRESHOLD);
+    if (!Number.isFinite(parsed)) return 0.85;
+    return Math.min(0.99, Math.max(0.1, parsed));
+  }
+
+  getVadSilenceDurationMs() {
+    const parsed = Number(process.env.OPENAI_VAD_SILENCE_MS);
+    if (!Number.isFinite(parsed)) return 1400;
+    return Math.max(300, Math.round(parsed));
+  }
+
+  getVadPrefixPaddingMs() {
+    const parsed = Number(process.env.OPENAI_VAD_PREFIX_MS);
+    if (!Number.isFinite(parsed)) return 300;
+    return Math.max(0, Math.round(parsed));
+  }
+
   isConfigured() {
     return !isPlaceholder(this.getApiKey());
   }
@@ -154,8 +178,11 @@ class OpenAIInterviewService {
       targetPrefs ? `Preferred destinations/colleges: ${targetPrefs}.` : '',
       uniPrefs ? `Target universities/courses: ${uniPrefs}.` : '',
       `Interview rules:`,
-      `- Speak clearly in natural, professional English and greet ${studentName} warmly at the start.`,
-      `- Ask ONE question at a time and wait patiently for ${studentName} to finish speaking before responding.`,
+      `- When the interview begins, immediately greet ${studentName} warmly by name and ask Question 1 right away without waiting for ${studentName} to speak first.`,
+      `- Ask ONE question at a time and always finish speaking the entire question completely.`,
+      `- Wait patiently for ${studentName} to give a complete spoken answer before responding or moving on.`,
+      `- Ignore short background-noise artifacts, stray single words, or brief fillers (such as "hi", "ya", "yeah", "um", "uh", "hmm", "sure", "okay", or cut-off fragments). NEVER treat those as an answer and NEVER move to the next question because of them.`,
+      `- If you only receive silence, background noise, or a brief non-answer fragment, politely say you did not catch a full response and re-ask or wait for their answer to the SAME question.`,
       `- Cover all of the following configured interview questions in order, with brief clarifying follow-ups if an answer is vague or incomplete:`,
       questionsList,
       `- Keep your own turns concise (2-3 sentences max) so the student does most of the speaking.`,
@@ -179,6 +206,8 @@ class OpenAIInterviewService {
     const transcriptionModel = this.getRealtimeTranscriptionModel();
     const instructions = this.buildInterviewerInstructions({ interview, student });
 
+    const noiseReductionType = this.getNoiseReductionType();
+
     const payload = {
       expires_after: {
         anchor: 'created_at',
@@ -190,9 +219,20 @@ class OpenAIInterviewService {
         instructions,
         audio: {
           input: {
+            ...(noiseReductionType ? { noise_reduction: { type: noiseReductionType } } : {}),
             transcription: {
               model: transcriptionModel,
-              language: 'en'
+              language: 'en',
+              prompt:
+                'UK university admissions Pre-CAS interview in English. Topics include university selection, course modules, career goals, and financial sponsorship.'
+            },
+            turn_detection: {
+              type: 'server_vad',
+              threshold: this.getVadThreshold(),
+              prefix_padding_ms: this.getVadPrefixPaddingMs(),
+              silence_duration_ms: this.getVadSilenceDurationMs(),
+              create_response: true,
+              interrupt_response: false
             }
           },
           output: {
@@ -260,6 +300,9 @@ class OpenAIInterviewService {
 
       const data = await response.json().catch(() => null);
       if (response.ok) {
+        if (data?.usage) {
+          console.log('OpenAI Transcription Usage:', data.usage);
+        }
         return {
           text: data?.text || '',
           model
@@ -350,6 +393,10 @@ class OpenAIInterviewService {
       throw new Error(
         data?.error?.message || `OpenAI report generation failed (${response.status})`
       );
+    }
+
+    if (data?.usage) {
+      console.log('OpenAI Evaluation Usage:', data.usage);
     }
 
     let rawJsonText = data?.output_text || '';
