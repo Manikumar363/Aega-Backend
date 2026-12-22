@@ -29,12 +29,47 @@ function generateSecureInterviewToken() {
   };
 }
 
-function getFrontendBaseUrl() {
-  return (process.env.FRONTEND_URL || 'http://localhost:4000').replace(/\/$/, '');
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
+
+function extractOriginFromHeader(headerValue) {
+  if (!headerValue || typeof headerValue !== 'string') return null;
+  try {
+    const parsed = new URL(headerValue);
+    if (['http:', 'https:'].includes(parsed.protocol)) {
+      return parsed.origin.replace(/\/$/, '');
+    }
+  } catch {
+    // ignore invalid header URL
+  }
+  return null;
 }
 
-function buildInterviewPortalUrl(rawToken) {
-  return `${getFrontendBaseUrl()}/interview/${rawToken}`;
+function getFrontendBaseUrl(req = null) {
+  const configured = (process.env.FRONTEND_URL || '').trim().replace(/\/$/, '');
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore malformed FRONTEND_URL
+    }
+  }
+
+  // Fallback to the calling frontend's Origin / Referer when FRONTEND_URL is unset or localhost
+  const requestOrigin =
+    extractOriginFromHeader(req?.headers?.origin) ||
+    extractOriginFromHeader(req?.headers?.referer);
+  if (requestOrigin) {
+    return requestOrigin;
+  }
+
+  return configured || 'http://localhost:4000';
+}
+
+function buildInterviewPortalUrl(rawToken, req = null) {
+  return `${getFrontendBaseUrl(req)}/interview/${rawToken}`;
 }
 
 async function generateNextInterviewCode() {
@@ -284,7 +319,7 @@ export const createAndSendInvitation = async (req, res) => {
     const expiresAt = new Date(baseExpiryStart + parsedExpiryHours * 60 * 60 * 1000);
 
     const { rawToken, tokenHash } = generateSecureInterviewToken();
-    const interviewLink = buildInterviewPortalUrl(rawToken);
+    const interviewLink = buildInterviewPortalUrl(rawToken, req);
     const initialStatus = parsedScheduledAt ? 'Scheduled' : 'Sent';
     const interviewCode = await generateNextInterviewCode();
 
@@ -471,7 +506,7 @@ export const agentRescheduleInterview = async (req, res) => {
 
     // Issue fresh secure link on reschedule so expired links can also be revived cleanly
     const { rawToken, tokenHash } = generateSecureInterviewToken();
-    const interviewLink = buildInterviewPortalUrl(rawToken);
+    const interviewLink = buildInterviewPortalUrl(rawToken, req);
     const newExpiresAt = new Date(
       Math.max(newDate.getTime(), Date.now()) + effectiveExpiryHours * 60 * 60 * 1000
     );
@@ -598,7 +633,7 @@ export const resendInterviewInvitation = async (req, res) => {
     const agent = await User.findById(req.user.id).select('name firstName lastName');
 
     const { rawToken, tokenHash } = generateSecureInterviewToken();
-    const interviewLink = buildInterviewPortalUrl(rawToken);
+    const interviewLink = buildInterviewPortalUrl(rawToken, req);
     const effectiveExpiryHours = Math.min(
       720,
       Math.max(1, Number(expiryHours) || interview.expiryHours || 72)
@@ -873,7 +908,7 @@ export const studentReschedulePortalInterview = async (req, res) => {
       email: interview.studentDetails?.email || student?.emailId || interview.studentEmailSnapshot,
       studentName,
       agentName,
-      interviewLink: buildInterviewPortalUrl(req.params.token),
+      interviewLink: buildInterviewPortalUrl(req.params.token, req),
       previousScheduledAt: prevScheduledAt,
       newScheduledAt: newDate,
       timezone: effectiveTz,
