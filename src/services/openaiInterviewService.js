@@ -12,7 +12,12 @@ function isPlaceholder(val) {
 const REPORT_JSON_SCHEMA = {
   type: 'object',
   properties: {
-    overallScore: { type: 'integer', minimum: 0, maximum: 100 },
+    overallScore: {
+      type: 'integer',
+      minimum: 0,
+      maximum: 100,
+      description: 'Overall interview readiness score on a 0-100 scale (not a sum of sub-scores).'
+    },
     recommendation: {
       type: 'string',
       enum: ['Recommended', 'Conditional', 'Needs Review', 'Not Recommended']
@@ -20,7 +25,12 @@ const REPORT_JSON_SCHEMA = {
     englishProficiency: {
       type: 'object',
       properties: {
-        score: { type: 'integer', minimum: 0, maximum: 100 },
+        score: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 100,
+          description: 'Independent 0-100 percentage score for spoken English proficiency (Advanced is typically 80-95).'
+        },
         level: { type: 'string' },
         summary: { type: 'string' }
       },
@@ -30,7 +40,12 @@ const REPORT_JSON_SCHEMA = {
     academicIntent: {
       type: 'object',
       properties: {
-        score: { type: 'integer', minimum: 0, maximum: 100 },
+        score: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 100,
+          description: 'Independent 0-100 percentage score for academic intent and course alignment.'
+        },
         summary: { type: 'string' }
       },
       required: ['score', 'summary'],
@@ -39,7 +54,12 @@ const REPORT_JSON_SCHEMA = {
     financialPreparedness: {
       type: 'object',
       properties: {
-        score: { type: 'integer', minimum: 0, maximum: 100 },
+        score: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 100,
+          description: 'Independent 0-100 percentage score for financial preparedness and sponsorship clarity.'
+        },
         summary: { type: 'string' }
       },
       required: ['score', 'summary'],
@@ -48,7 +68,12 @@ const REPORT_JSON_SCHEMA = {
     ukviCredibility: {
       type: 'object',
       properties: {
-        score: { type: 'integer', minimum: 0, maximum: 100 },
+        score: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 100,
+          description: 'Independent 0-100 percentage score for UKVI credibility and compliance awareness.'
+        },
         riskLevel: { type: 'string', enum: ['Low', 'Medium', 'High'] },
         summary: { type: 'string' }
       },
@@ -70,7 +95,12 @@ const REPORT_JSON_SCHEMA = {
         properties: {
           question: { type: 'string' },
           answerSummary: { type: 'string' },
-          score: { type: 'integer', minimum: 0, maximum: 100 },
+          score: {
+            type: 'integer',
+            minimum: 0,
+            maximum: 100,
+            description: 'Independent 0-100 percentage score for this question (do NOT divide 100 across questions).'
+          },
           feedback: { type: 'string' }
         },
         required: ['question', 'answerSummary', 'score', 'feedback'],
@@ -352,6 +382,14 @@ class OpenAIInterviewService {
     const promptText = [
       'Evaluate this AEGA Pre-CAS / International Student Admissions AI Voice Interview and produce a strict structured assessment report.',
       'Be objective, fair, and base every score and comment strictly on the transcript and candidate context provided.',
+      [
+        'Scoring Scale & Calculation Rules (CRITICAL):',
+        '- EVERY numeric `score` field (`overallScore`, `englishProficiency.score`, `academicIntent.score`, `financialPreparedness.score`, `ukviCredibility.score`, and EACH `questionEvaluations[].score`) MUST be scored independently on a 0 to 100 percentage scale (where 100 is maximum).',
+        '- NEVER divide 100 points across the questions or categories (for example, do NOT score 5 questions out of 20 so they sum to 100). Each individual question and each category must be graded out of 100.',
+        '- Scoring guide: 90-100 = Exceptional, 80-89 = Strong / Advanced, 70-79 = Good / Upper-Intermediate, 55-69 = Satisfactory / Needs improvement, 0-54 = Weak / Incomplete.',
+        '- Keep scores consistent with your labels and feedback (e.g., an "Advanced" English speaker or a strong question answer should score in the 80-95/100 range, never 16/100).',
+        '- `overallScore` (0-100) must reflect the holistic weighted average of the four category scores and question evaluations, NOT their sum.'
+      ].join('\n'),
       combinedTranscript
         ? `Transcript:\n${combinedTranscript}`
         : 'Transcript: No spoken student responses were captured during this session. Score conservatively and note the incomplete responses clearly in concerns and executiveSummary.',
