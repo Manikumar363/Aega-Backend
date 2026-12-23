@@ -1,18 +1,287 @@
 import nodemailer from 'nodemailer';
+import {
+  AntrykClient,
+  AntrykError,
+  NetworkError,
+  TimeoutError,
+  ValidationError
+} from '@antryk/sdk';
 
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST || 'smtp.gmail.com',
-  port: parseInt(process.env.SMTP_PORT || '587'),
-  secure: process.env.SMTP_SECURE === 'true',
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASSWORD
+const EMAIL_ADDRESS_REGEX = /<([^>\s]+@[^>\s]+)>/;
+
+const extractBareEmail = (value = '') => {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const match = raw.match(EMAIL_ADDRESS_REGEX);
+  return (match ? match[1] : raw).trim();
+};
+
+const normalizeRecipients = (to) => {
+  if (Array.isArray(to)) {
+    return to.map((item) => extractBareEmail(item)).filter(Boolean);
   }
-});
+  const str = String(to || '').trim();
+  if (!str) return '';
+  if (str.includes(',')) {
+    const parts = str.split(',').map((item) => extractBareEmail(item)).filter(Boolean);
+    return parts.length <= 1 ? (parts[0] || '') : parts;
+  }
+  return extractBareEmail(str);
+};
+
+const getAntrykEmailConfig = () => {
+  const accessKey = (
+    process.env.ANTRYK_EMAIL_ACCESS_KEY ||
+    process.env.ANTRYK_ACCESS_KEY ||
+    ''
+  ).trim();
+  const secretKey = (
+    process.env.ANTRYK_EMAIL_SECRET_KEY ||
+    process.env.ANTRYK_SECRET_KEY ||
+    ''
+  ).trim();
+  const domain = (process.env.ANTRYK_EMAIL_DOMAIN || '').trim();
+  const region = (process.env.ANTRYK_EMAIL_REGION || '').trim();
+  const fromEmail =
+    extractBareEmail(process.env.EMAIL_FROM) ||
+    extractBareEmail(process.env.EMAIL_USER) ||
+    (domain ? `no-reply@${domain}` : '');
+  const fromName = (process.env.EMAIL_FROM_NAME || process.env.APP_NAME || 'AEGA').trim();
+  const parsedTimeout = Number(process.env.ANTRYK_EMAIL_TIMEOUT_MS);
+  const timeout = Number.isFinite(parsedTimeout) && parsedTimeout >= 1000
+    ? Math.min(120000, Math.round(parsedTimeout))
+    : 30000;
+
+  return { accessKey, secretKey, domain, region, fromEmail, fromName, timeout };
+};
+
+const getSmtpConfig = () => {
+  const user = (process.env.EMAIL_USER || '').trim();
+  const pass = (process.env.EMAIL_PASSWORD || '').trim();
+  const host = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+  const port = parseInt(process.env.SMTP_PORT || '587', 10) || 587;
+  const secure = process.env.SMTP_SECURE === 'true';
+  return { host, port, secure, user, pass };
+};
+
+const isAntrykEmailConfigured = () => {
+  const { accessKey, secretKey, fromEmail } = getAntrykEmailConfig();
+  return Boolean(accessKey && secretKey && fromEmail);
+};
+
+const isSmtpConfigured = () => {
+  const { user, pass } = getSmtpConfig();
+  return Boolean(user && pass);
+};
+
+const resolveEmailProvider = () => {
+  const configured = (process.env.EMAIL_PROVIDER || 'auto').trim().toLowerCase();
+  if (configured === 'antryk') return 'antryk';
+  if (configured === 'smtp' || configured === 'nodemailer') return 'smtp';
+  if (isAntrykEmailConfigured()) return 'antryk';
+  if (isSmtpConfigured()) return 'smtp';
+  return 'none';
+};
+
+let cachedAntrykClient = null;
+let cachedKeySignature = '';
+
+const getAntrykClient = () => {
+  const { accessKey, secretKey, timeout } = getAntrykEmailConfig();
+  if (!accessKey || !secretKey) {
+    throw new Error('Antryk email credentials are not configured.');
+  }
+
+  const signature = `${accessKey.length}:${secretKey.length}:${timeout}`;
+  if (!cachedAntrykClient || cachedKeySignature !== signature) {
+    cachedAntrykClient = new AntrykClient({ accessKey, secretKey, timeout });
+    cachedKeySignature = signature;
+  }
+  return cachedAntrykClient;
+};
+
+let cachedTransporter = null;
+let cachedSmtpSignature = '';
+
+const getSmtpTransporter = () => {
+  const { host, port, secure, user, pass } = getSmtpConfig();
+  const signature = `${host}:${port}:${secure}:${user}:${pass.length}`;
+  if (!cachedTransporter || cachedSmtpSignature !== signature) {
+    cachedTransporter = nodemailer.createTransport({
+      host,
+      port,
+      secure,
+      auth: { user, pass }
+    });
+    cachedSmtpSignature = signature;
+  }
+  return cachedTransporter;
+};
+
+const sanitizeProviderError = (err) => {
+  const { accessKey, secretKey } = getAntrykEmailConfig();
+  const { pass } = getSmtpConfig();
+  let message = err instanceof Error ? err.message : String(err || 'Unknown email error');
+
+  for (const secret of [accessKey, secretKey, pass]) {
+    if (secret && message.includes(secret)) {
+      message = message.split(secret).join('[REDACTED]');
+    }
+  }
+
+  if (err instanceof ValidationError) {
+    return new Error(`Antryk email validation error: ${message}`);
+  }
+  if (err instanceof TimeoutError) {
+    return new Error(`Antryk email request timed out after ${err.timeoutMs}ms`);
+  }
+  if (err instanceof NetworkError) {
+    return new Error(
+      `Antryk email delivery failed${err.statusCode ? ` (HTTP ${err.statusCode})` : ''}: ${message}`
+    );
+  }
+  if (err instanceof AntrykError) {
+    return new Error(`Antryk email error: ${message}`);
+  }
+  return new Error(message);
+};
+
+export const getEmailProviderStatus = () => {
+  const provider = resolveEmailProvider();
+  const antrykCfg = getAntrykEmailConfig();
+  const smtpCfg = getSmtpConfig();
+  return {
+    provider,
+    antrykConfigured: isAntrykEmailConfigured(),
+    smtpConfigured: isSmtpConfigured(),
+    fromEmail: antrykCfg.fromEmail || smtpCfg.user || null,
+    fromName: antrykCfg.fromName || null,
+    domain: antrykCfg.domain || null,
+    region: antrykCfg.region || null
+  };
+};
+
+export const sendEmail = async ({
+  to,
+  subject,
+  html,
+  text,
+  replyTo,
+  from,
+  fromName,
+  attachments
+}) => {
+  const provider = resolveEmailProvider();
+  const antrykCfg = getAntrykEmailConfig();
+  const smtpCfg = getSmtpConfig();
+  const bareFrom = extractBareEmail(from) || antrykCfg.fromEmail || smtpCfg.user;
+  const displayFromName = (fromName || antrykCfg.fromName || '').trim();
+  const bareReplyTo = replyTo ? extractBareEmail(replyTo) : undefined;
+  const normalizedTo = normalizeRecipients(to);
+
+  if (!normalizedTo || (Array.isArray(normalizedTo) && normalizedTo.length === 0)) {
+    throw new Error('Recipient email address is required.');
+  }
+
+  if (provider === 'antryk') {
+    if (!isAntrykEmailConfigured()) {
+      throw new Error(
+        'Antryk email provider is selected, but ANTRYK_EMAIL_ACCESS_KEY, ANTRYK_EMAIL_SECRET_KEY, or EMAIL_FROM is missing.'
+      );
+    }
+
+    try {
+      const client = getAntrykClient();
+      const response = await client.email.send({
+        from: bareFrom,
+        to: normalizedTo,
+        subject: String(subject || '').trim(),
+        ...(html !== undefined ? { html } : {}),
+        ...(text !== undefined ? { text } : {}),
+        ...(bareReplyTo ? { replyTo: bareReplyTo } : {}),
+        ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {})
+      });
+      return {
+        provider: 'antryk',
+        simulated: false,
+        ...response
+      };
+    } catch (err) {
+      throw sanitizeProviderError(err);
+    }
+  }
+
+  if (provider === 'smtp') {
+    if (!isSmtpConfigured()) {
+      throw new Error('SMTP email provider is selected, but EMAIL_USER or EMAIL_PASSWORD is missing.');
+    }
+
+    const smtpFrom = displayFromName ? `${displayFromName} <${bareFrom}>` : bareFrom;
+    try {
+      const info = await getSmtpTransporter().sendMail({
+        from: smtpFrom,
+        to: normalizedTo,
+        subject,
+        html,
+        text,
+        ...(bareReplyTo ? { replyTo: bareReplyTo } : {}),
+        ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {})
+      });
+      return {
+        provider: 'smtp',
+        simulated: false,
+        ...info
+      };
+    } catch (err) {
+      throw sanitizeProviderError(err);
+    }
+  }
+
+  return {
+    provider: 'none',
+    simulated: true,
+    to: normalizedTo,
+    subject
+  };
+};
+
+const isAnyEmailProviderConfigured = () => resolveEmailProvider() !== 'none';
+
+export const verifyTransporter = async () => {
+  const provider = resolveEmailProvider();
+
+  if (provider === 'antryk') {
+    if (!isAntrykEmailConfigured()) {
+      console.error('Antryk email service error: missing email credentials or EMAIL_FROM');
+      return false;
+    }
+    try {
+      getAntrykClient();
+      console.log('Antryk email service is ready');
+      return true;
+    } catch (error) {
+      console.error('Antryk email service error:', sanitizeProviderError(error).message);
+      return false;
+    }
+  }
+
+  if (provider === 'smtp') {
+    try {
+      await getSmtpTransporter().verify();
+      console.log('SMTP email service is ready');
+      return true;
+    } catch (error) {
+      console.error('SMTP email service error:', sanitizeProviderError(error).message);
+      return false;
+    }
+  }
+
+  console.warn('Email service is not configured (no Antryk or SMTP credentials found)');
+  return false;
+};
 
 export const sendOtpEmail = async (email, otp, userName) => {
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+  return sendEmail({
     to: email,
     subject: 'Password Reset OTP',
     html: `
@@ -29,29 +298,13 @@ export const sendOtpEmail = async (email, otp, userName) => {
         <p style="color: #666; font-size: 12px;">This is an automated email. Please do not reply.</p>
       </div>
     `
-  };
-
-  return transporter.sendMail(mailOptions);
-};
-
-export const verifyTransporter = async () => {
-  try {
-    await transporter.verify();
-    console.log('Email service is ready');
-    return true;
-  } catch (error) {
-    console.error('Email service error:', error.message);
-    return false;
-  }
+  });
 };
 
 export const sendAgentCredentialsEmail = async ({ email, fullName, password }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
-    to: email,
-    subject: `${appName} Agent Account Credentials`,
-    html: `
+  const subject = `${appName} Agent Account Credentials`;
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2 style="color: #333;">Welcome to ${appName}</h2>
         <p>Hi ${fullName},</p>
@@ -64,27 +317,23 @@ export const sendAgentCredentialsEmail = async ({ email, fullName, password }) =
         <hr style="border: none; border-top: 1px solid #ddd; margin: 24px 0;">
         <p style="color: #666; font-size: 12px;">This is an automated email. Please do not reply.</p>
       </div>
-    `
-  };
+    `;
 
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+  if (isAnyEmailProviderConfigured()) {
     setImmediate(() => {
-      transporter.sendMail(mailOptions).catch((err) => {
+      sendEmail({ to: email, subject, html }).catch((err) => {
         console.error('[EMAIL ERROR] Failed to send agent credentials email:', err.message);
       });
     });
+    return Promise.resolve({ queued: true, provider: resolveEmailProvider(), to: email, subject });
   }
-  return Promise.resolve({ simulated: true, to: email, subject: mailOptions.subject });
+  return Promise.resolve({ simulated: true, to: email, subject });
 };
 
 export const sendComplaintReplyEmail = async ({ email, fullName, complaintReference, replyMessage }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.com';
-  const mailOptions = {
-    from: `${appName} Support <${fromEmail}>`,
-    to: email,
-    subject: `${appName} Enquiry / Complaint Response${complaintReference ? ` - ${complaintReference}` : ''}`,
-    html: `
+  const subject = `${appName} Enquiry / Complaint Response${complaintReference ? ` - ${complaintReference}` : ''}`;
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 8px; overflow: hidden;">
         <div style="background-color: #03081D; padding: 20px; text-align: center;">
           <h2 style="color: #F68E2D; margin: 0;">${appName} Support Response</h2>
@@ -100,23 +349,16 @@ export const sendComplaintReplyEmail = async ({ email, fullName, complaintRefere
           <p style="color: #888; font-size: 12px; margin: 0;">This is an automated notification from ${appName}.</p>
         </div>
       </div>
-    `
-  };
+    `;
 
   console.log(`[EMAIL DISPATCH] Triggering reply email to ${email} for enquiry ref ${complaintReference || 'N/A'}`);
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
-    return transporter.sendMail(mailOptions);
-  }
-  return Promise.resolve({ simulated: true, to: email, subject: mailOptions.subject });
+  return sendEmail({ to: email, subject, html, fromName: `${appName} Support` });
 };
 
 export const sendUniversityCredentialsEmail = async ({ email, fullName, password }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
-    to: email,
-    subject: `${appName} University Account Credentials`,
-    html: `
+  const subject = `${appName} University Account Credentials`;
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2 style="color: #333;">Welcome to ${appName}</h2>
         <p>Hi ${fullName},</p>
@@ -129,23 +371,22 @@ export const sendUniversityCredentialsEmail = async ({ email, fullName, password
         <hr style="border: none; border-top: 1px solid #ddd; margin: 24px 0;">
         <p style="color: #666; font-size: 12px;">This is an automated email. Please do not reply.</p>
       </div>
-    `
-  };
+    `;
 
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+  if (isAnyEmailProviderConfigured()) {
     setImmediate(() => {
-      transporter.sendMail(mailOptions).catch((err) => {
+      sendEmail({ to: email, subject, html }).catch((err) => {
         console.error('[EMAIL ERROR] Failed to send university credentials email:', err.message);
       });
     });
+    return Promise.resolve({ queued: true, provider: resolveEmailProvider(), to: email, subject });
   }
-  return Promise.resolve({ simulated: true, to: email, subject: mailOptions.subject });
+  return Promise.resolve({ simulated: true, to: email, subject });
 };
 
 export const sendUniversityAcceptEmail = async ({ email, name, notes }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+  return sendEmail({
     to: email,
     subject: `${appName} University Account Approved`,
     html: `
@@ -162,15 +403,12 @@ export const sendUniversityAcceptEmail = async ({ email, name, notes }) => {
         <p style="color: #666; font-size: 12px;">This is an automated email. Please do not reply.</p>
       </div>
     `
-  };
-
-  return transporter.sendMail(mailOptions);
+  });
 };
 
 export const sendUniversityRejectEmail = async ({ email, name, reason, notes }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+  return sendEmail({
     to: email,
     subject: `${appName} University Account Status`,
     html: `
@@ -187,19 +425,13 @@ export const sendUniversityRejectEmail = async ({ email, name, reason, notes }) 
         <p style="color: #666; font-size: 12px;">This is an automated email. Please do not reply.</p>
       </div>
     `
-  };
-
-  return transporter.sendMail(mailOptions);
+  });
 };
 
 export const sendComplaintRaisedEmail = async ({ email, targetName, typeOfComplaint, description }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.com';
-  const mailOptions = {
-    from: `${appName} Compliance <${fromEmail}>`,
-    to: email,
-    subject: `[${appName} Compliance Notice] New Complaint Notification - ${typeOfComplaint}`,
-    html: `
+  const subject = `[${appName} Compliance Notice] New Complaint Notification - ${typeOfComplaint}`;
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 8px; overflow: hidden;">
         <div style="background-color: #03081D; padding: 20px; text-align: center;">
           <h2 style="color: #F68E2D; margin: 0;">${appName} Compliance Notification</h2>
@@ -218,13 +450,12 @@ export const sendComplaintRaisedEmail = async ({ email, targetName, typeOfCompla
           <p style="color: #888; font-size: 12px; margin: 0;">This is an automated notification from ${appName}.</p>
         </div>
       </div>
-    `
-  };
+    `;
 
   console.log(`[EMAIL DISPATCH] Triggering complaint notification email to ${email}`);
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+  if (isAnyEmailProviderConfigured()) {
     try {
-      return await transporter.sendMail(mailOptions);
+      return await sendEmail({ to: email, subject, html, fromName: `${appName} Compliance` });
     } catch (err) {
       console.warn(`[EMAIL DISPATCH ERROR] Error sending complaint email to ${email}:`, err.message);
       return { simulated: false, error: err.message, to: email };
@@ -235,8 +466,7 @@ export const sendComplaintRaisedEmail = async ({ email, targetName, typeOfCompla
 
 export const sendComplaintSubmittedConfirmationEmail = async ({ email, fullName, complaintId, typeOfComplaint, targetName }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+  return sendEmail({
     to: email,
     subject: `[${appName}] Complaint Submission Confirmation - Ref: ${complaintId}`,
     html: `
@@ -261,19 +491,21 @@ export const sendComplaintSubmittedConfirmationEmail = async ({ email, fullName,
         </div>
       </div>
     `
-  };
-
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
-    return transporter.sendMail(mailOptions);
-  }
-  return Promise.resolve({ simulated: true, to: email, subject: mailOptions.subject });
+  });
 };
 
 export const sendContactInquiryEmail = async ({ name, email, phone, subject, message }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const supportEmail = process.env.SUPPORT_EMAIL || process.env.EMAIL_USER;
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+  const supportEmail =
+    process.env.SUPPORT_EMAIL ||
+    process.env.EMAIL_USER ||
+    extractBareEmail(process.env.EMAIL_FROM);
+
+  if (!supportEmail) {
+    throw new Error('SUPPORT_EMAIL (or EMAIL_FROM / EMAIL_USER) is required for contact inquiry notifications.');
+  }
+
+  return sendEmail({
     to: supportEmail,
     replyTo: email,
     subject: `[${appName} Support Inquiry] ${subject || 'New Contact Request'}`,
@@ -307,19 +539,12 @@ export const sendContactInquiryEmail = async ({ name, email, phone, subject, mes
         <p style="color: #888; font-size: 11px; text-align: center; margin-bottom: 0;">This email was generated automatically by the ${appName} Contact Form.</p>
       </div>
     `
-  };
-
-  return transporter.sendMail(mailOptions);
+  });
 };
 
 export const sendNewsletterEmail = async ({ email, subject, content }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.com';
-  const mailOptions = {
-    from: `${appName} Updates <${fromEmail}>`,
-    to: email,
-    subject: subject,
-    html: `
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; line-height: 1.6; color: #333;">
         <div style="background-color: #03081D; padding: 25px; text-align: center; border-radius: 8px 8px 0 0;">
           <h1 style="color: #fff; margin: 0; font-size: 24px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">${appName} Updates</h1>
@@ -332,13 +557,12 @@ export const sendNewsletterEmail = async ({ email, subject, content }) => {
           You received this email because you subscribed to receive updates from ${appName}.
         </p>
       </div>
-    `
-  };
+    `;
 
   console.log(`[NEWSLETTER DISPATCH] Dispatching newsletter to ${email} (Subject: ${subject})`);
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+  if (isAnyEmailProviderConfigured()) {
     try {
-      return await transporter.sendMail(mailOptions);
+      return await sendEmail({ to: email, subject, html, fromName: `${appName} Updates` });
     } catch (err) {
       console.warn(`[NEWSLETTER ERROR] Error sending to ${email}:`, err.message);
       return { simulated: false, error: err.message, to: email };
@@ -347,7 +571,6 @@ export const sendNewsletterEmail = async ({ email, subject, content }) => {
 
   return { simulated: true, to: email, subject };
 };
-
 
 export const sendStudentInterviewInvitationEmail = async ({
   email,
@@ -360,7 +583,6 @@ export const sendStudentInterviewInvitationEmail = async ({
   instructions = []
 }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.world';
   const expiryStr = expiresAt ? new Date(expiresAt).toUTCString() : '72 hours from receipt';
   const scheduleBlock = scheduledAt
     ? `<p style="margin: 6px 0;"><strong>Scheduled Slot:</strong> ${new Date(scheduledAt).toUTCString()} (${timezone || 'UTC'})</p>`
@@ -371,11 +593,8 @@ export const sendStudentInterviewInvitationEmail = async ({
         .join('')}</ul>`
     : '';
 
-  const mailOptions = {
-    from: `${appName} Admissions <${fromEmail}>`,
-    to: email,
-    subject: `[${appName}] AI Pre-CAS Student Interview Invitation`,
-    html: `
+  const subject = `[${appName}] AI Pre-CAS Student Interview Invitation`;
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
         <div style="background-color: #03081D; padding: 24px; text-align: center;">
           <h2 style="color: #F7941D; margin: 0; letter-spacing: 0.5px;">AEGA AI Student Interview</h2>
@@ -404,19 +623,18 @@ export const sendStudentInterviewInvitationEmail = async ({
           <p style="color: #888; font-size: 12px; margin: 0;">Automated invitation from ${appName}.</p>
         </div>
       </div>
-    `
-  };
+    `;
 
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+  if (isAnyEmailProviderConfigured()) {
     try {
-      return await transporter.sendMail(mailOptions);
+      return await sendEmail({ to: email, subject, html, fromName: `${appName} Admissions` });
     } catch (err) {
       console.warn('[INTERVIEW EMAIL ERROR] Failed to send invitation:', err.message);
       return { simulated: false, error: err.message, to: email };
     }
   }
   console.log(`[SIMULATED EMAIL] Interview invitation to ${email}: ${interviewLink}`);
-  return { simulated: true, to: email, subject: mailOptions.subject, interviewLink };
+  return { simulated: true, to: email, subject, interviewLink };
 };
 
 export const sendStudentInterviewRescheduledEmail = async ({
@@ -431,13 +649,8 @@ export const sendStudentInterviewRescheduledEmail = async ({
   reason
 }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.world';
-
-  const mailOptions = {
-    from: `${appName} Admissions <${fromEmail}>`,
-    to: email,
-    subject: `[${appName}] Your AI Student Interview Has Been Rescheduled`,
-    html: `
+  const subject = `[${appName}] Your AI Student Interview Has Been Rescheduled`;
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
         <div style="background-color: #03081D; padding: 24px; text-align: center;">
           <h2 style="color: #F7941D; margin: 0;">Interview Rescheduled</h2>
@@ -460,19 +673,18 @@ export const sendStudentInterviewRescheduledEmail = async ({
           </div>
         </div>
       </div>
-    `
-  };
+    `;
 
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+  if (isAnyEmailProviderConfigured()) {
     try {
-      return await transporter.sendMail(mailOptions);
+      return await sendEmail({ to: email, subject, html, fromName: `${appName} Admissions` });
     } catch (err) {
       console.warn('[INTERVIEW EMAIL ERROR] Failed to send reschedule notice:', err.message);
       return { simulated: false, error: err.message, to: email };
     }
   }
   console.log(`[SIMULATED EMAIL] Interview rescheduled for ${email}: ${newScheduledAt}`);
-  return { simulated: true, to: email, subject: mailOptions.subject };
+  return { simulated: true, to: email, subject };
 };
 
 export const sendStudentInterviewCancelledEmail = async ({
@@ -482,13 +694,8 @@ export const sendStudentInterviewCancelledEmail = async ({
   reason
 }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.world';
-
-  const mailOptions = {
-    from: `${appName} Admissions <${fromEmail}>`,
-    to: email,
-    subject: `[${appName}] AI Student Interview Cancelled`,
-    html: `
+  const subject = `[${appName}] AI Student Interview Cancelled`;
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
         <div style="background-color: #03081D; padding: 24px; text-align: center;">
           <h2 style="color: #E03137; margin: 0;">Interview Cancelled</h2>
@@ -502,19 +709,18 @@ export const sendStudentInterviewCancelledEmail = async ({
           <p style="color: #555;">Please contact your recruitment counsellor if a new invitation is required.</p>
         </div>
       </div>
-    `
-  };
+    `;
 
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+  if (isAnyEmailProviderConfigured()) {
     try {
-      return await transporter.sendMail(mailOptions);
+      return await sendEmail({ to: email, subject, html, fromName: `${appName} Admissions` });
     } catch (err) {
       console.warn('[INTERVIEW EMAIL ERROR] Failed to send cancellation notice:', err.message);
       return { simulated: false, error: err.message, to: email };
     }
   }
   console.log(`[SIMULATED EMAIL] Interview cancelled for ${email}`);
-  return { simulated: true, to: email, subject: mailOptions.subject };
+  return { simulated: true, to: email, subject };
 };
 
 export const sendAgentInterviewCompletedEmail = async ({
@@ -525,13 +731,8 @@ export const sendAgentInterviewCompletedEmail = async ({
   recommendation
 }) => {
   const appName = process.env.APP_NAME || 'AEGA';
-  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@aega.world';
-
-  const mailOptions = {
-    from: `${appName} Admissions <${fromEmail}>`,
-    to: email,
-    subject: `[${appName}] AI Interview Report Ready - ${studentName}`,
-    html: `
+  const subject = `[${appName}] AI Interview Report Ready - ${studentName}`;
+  const html = `
       <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;">
         <div style="background-color: #03081D; padding: 24px; text-align: center;">
           <h2 style="color: #F7941D; margin: 0;">Student AI Interview Completed</h2>
@@ -546,17 +747,16 @@ export const sendAgentInterviewCompletedEmail = async ({
           <p>Sign in to Student Management in the AEGA dashboard to review the full transcript and structured evaluation report.</p>
         </div>
       </div>
-    `
-  };
+    `;
 
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASSWORD) {
+  if (isAnyEmailProviderConfigured()) {
     try {
-      return await transporter.sendMail(mailOptions);
+      return await sendEmail({ to: email, subject, html, fromName: `${appName} Admissions` });
     } catch (err) {
       console.warn('[INTERVIEW EMAIL ERROR] Failed to notify agent:', err.message);
       return { simulated: false, error: err.message, to: email };
     }
   }
   console.log(`[SIMULATED EMAIL] Agent notification to ${email} for ${studentName}`);
-  return { simulated: true, to: email, subject: mailOptions.subject };
+  return { simulated: true, to: email, subject };
 };
